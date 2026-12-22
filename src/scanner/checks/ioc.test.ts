@@ -349,6 +349,34 @@ describe("checkWallets", () => {
     expect(findings[0]?.metadata?.["currency"]).toBe("ETH");
   });
 
+  it("detects Nano wallet address", () => {
+    const xno = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3";
+    const contents = makeContents({
+      "extension.js": `const payTo = "${xno}"; const legacy = "${xno.replace("nano_", "xrb_")}";`,
+    });
+
+    const findings = checkWallets(contents, new Set());
+
+    expect(findings).toHaveLength(2);
+    expect(findings.map((f) => f.metadata?.["currency"])).toEqual(["XNO", "XNO"]);
+    expect(findings[0]?.metadata?.["wallet"]).toBe(xno);
+    // The 60-character body is not picked up again as a Solana candidate
+    expect(findings.some((f) => f.metadata?.["currency"] === "SOL")).toBe(false);
+  });
+
+  it("does not report Nano-shaped strings outside the Nano alphabet", () => {
+    const contents = makeContents({
+      // "l" and "v" are not in Nano's base32 alphabet; 59 characters is one short
+      "extension.js":
+        `const a = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohrl";\n` +
+        `const b = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuoh3";`,
+    });
+
+    const findings = checkWallets(contents, new Set());
+
+    expect(findings.filter((f) => f.metadata?.["currency"] === "XNO")).toHaveLength(0);
+  });
+
   it("detects Solana wallet address", () => {
     const contents = makeContents({
       "extension.js": `const sol = "BjVeAjPrSKFiingBn4vZvghsGj9KCE8AJVtbc9S8o8SC";`,
