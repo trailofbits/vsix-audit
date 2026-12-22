@@ -319,7 +319,7 @@ function shannonEntropy(s: string): number {
 }
 
 // Wallet patterns ordered from most specific to least specific.
-// More specific patterns (BTC, ETH, XMR) are checked first to avoid
+// More specific patterns (BTC, ETH, XMR, XNO) are checked first to avoid
 // the broad Solana Base58 pattern from matching them.
 const WALLET_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
   // Bitcoin Legacy (P2PKH) - starts with 1
@@ -332,6 +332,9 @@ const WALLET_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
   { name: "ETH", pattern: /\b0x[a-fA-F0-9]{40}\b/g },
   // Monero - starts with 4 or 8, 95 chars
   { name: "XMR", pattern: /\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b/g },
+  // Nano - "nano_" (or legacy "xrb_") + 60 chars of Nano's base32 alphabet
+  // (no 0, 2, l, v); the first character is 1 or 3
+  { name: "XNO", pattern: /\b(?:nano|xrb)_[13][13-9a-km-uw-z]{59}\b/g },
   // Solana - Base58, 32-44 chars (common range for pubkeys)
   // This is a broad pattern - checked last to avoid matching BTC addresses
   // Post-match validation is done via isLikelySolanaAddress()
