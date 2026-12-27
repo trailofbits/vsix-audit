@@ -142,7 +142,7 @@ function createScanContext(options: CliScanOptions): ScanContext {
     useCache: options.cache !== false,
     forceDownload: options.force === true,
     statusStream: machineOutput ? process.stderr : process.stdout,
-    statusLog: (...args) => {
+    statusLog: (...args): void => {
       if (machineOutput) console.error(...args);
       else console.log(...args);
     },
@@ -199,10 +199,10 @@ function recursiveCallbacks(concurrency: number, context: ScanContext): BatchSca
   const isParallel = concurrency > 1;
   const stream = isParallel ? process.stderr : context.statusStream;
   return {
-    onProgress: (completed, total) => {
+    onProgress: (completed, total): void => {
       if (isParallel) process.stderr.write(`\r[${completed}/${total}] Scanning...`);
     },
-    onResult: (_path, result) => {
+    onResult: (_path, result): void => {
       stream.write("\r\x1b[K");
       const label = terminalText(`${result.extension.name} v${result.extension.version}`);
       if (result.findings.length === 0) {
@@ -214,7 +214,7 @@ function recursiveCallbacks(concurrency: number, context: ScanContext): BatchSca
         `[${pc.yellow("WARN")}] ${label} - ${result.findings.length} issue(s) (${summary})`,
       );
     },
-    onError: (path, error) => {
+    onError: (path, error): void => {
       stream.write("\r\x1b[K");
       context.statusLog(
         `[${pc.red("ERROR")}] ${terminalText(basename(path))} - Error: ${terminalText(error)}`,

@@ -46,11 +46,12 @@ describe("machine reports", () => {
     expect(JSON.parse(output)).toEqual(value);
   });
 
-  it("round-trips arbitrary JSON values without losing report data", () => {
+  it("round-trips reports with the same values as JSON.stringify", () => {
     fc.assert(
       fc.property(fc.jsonValue(), (value) => {
         const output = reportJson({ value });
-        expect(JSON.parse(output)).toEqual({ value });
+        // JSON.stringify normalizes negative zero to zero, including in nested values.
+        expect(JSON.parse(output)).toEqual(JSON.parse(JSON.stringify({ value })));
       }),
     );
   });
