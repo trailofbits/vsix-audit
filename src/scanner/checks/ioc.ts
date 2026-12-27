@@ -177,7 +177,7 @@ function indicatorFile(
   let lineStarts: number[] | undefined;
   return {
     content,
-    location: (offset) => {
+    location: (offset): NonNullable<Finding["location"]> => {
       if (!textFile) return { file: filename, byteOffset: offset };
       lineStarts ??= computeLineStarts(content);
       return { file: filename, line: findLineNumberByIndex(content, offset, lineStarts) };
