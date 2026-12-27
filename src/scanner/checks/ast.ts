@@ -157,7 +157,7 @@ const AST_PATTERNS: ASTPattern[] = [
     description:
       "eval() is called with a non-literal argument (variable or expression). This executes arbitrary code at runtime, making static analysis impossible.",
     severity: "high",
-    detect: (node, context) => {
+    detect: (node, context): ASTMatch | null => {
       if (!isCallTo(node, "eval")) return null;
 
       const arg = node.arguments[0];
@@ -182,7 +182,7 @@ const AST_PATTERNS: ASTPattern[] = [
     description:
       "new Function() creates executable code from strings, similar to eval(). This can execute arbitrary code and bypass static analysis.",
     severity: "high",
-    detect: (node, context) => {
+    detect: (node, context): ASTMatch | null => {
       if (!isNewExpression(node, "Function")) return null;
 
       // An empty literal body is commonly used as a code-generation feature probe.
@@ -210,7 +210,7 @@ const AST_PATTERNS: ASTPattern[] = [
     description:
       "require() is called with a variable or expression instead of a string literal. This can load arbitrary modules at runtime.",
     severity: "medium",
-    detect: (node, context) => {
+    detect: (node, context): ASTMatch | null => {
       if (node.type !== "CallExpression") return null;
       const callExpr = node;
       if (!isIdentifier(callExpr.callee, "require")) {
@@ -237,7 +237,7 @@ const AST_PATTERNS: ASTPattern[] = [
     description:
       "import() is called with a variable or expression. This can load arbitrary modules at runtime.",
     severity: "medium",
-    detect: (node, context) => {
+    detect: (node, context): ASTMatch | null => {
       // OXC uses ImportExpression for dynamic imports
       if (node.type !== "ImportExpression") return null;
 
@@ -262,7 +262,7 @@ const AST_PATTERNS: ASTPattern[] = [
     description:
       "Function is called using computed property access like obj[var](). This can hide which function is being called.",
     severity: "low",
-    detect: (node, context) => {
+    detect: (node, context): ASTMatch | null => {
       if (node.type !== "CallExpression") return null;
       const callExpr = node;
       if (callExpr.callee.type !== "MemberExpression") return null;
@@ -292,7 +292,7 @@ const AST_PATTERNS: ASTPattern[] = [
     description:
       "Code accesses process.binding() or process._linkedBinding() which provide access to Node.js internals and can bypass security restrictions.",
     severity: "high",
-    detect: (node, context) => {
+    detect: (node, context): ASTMatch | null => {
       if (!isCallTo(node, ["binding", "_linkedBinding"])) return null;
 
       // Check if it's on process object
@@ -318,7 +318,7 @@ const AST_PATTERNS: ASTPattern[] = [
     description:
       "Code accesses eval through global object property access, which can evade simple eval detection.",
     severity: "high",
-    detect: (node, context) => {
+    detect: (node, context): ASTMatch | null => {
       if (node.type !== "MemberExpression") return null;
 
       const memberExpr = node;

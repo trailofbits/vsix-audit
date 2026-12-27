@@ -279,7 +279,7 @@ const UNICODE_RULES: UnicodeRule[] = [
     description:
       "File contains zero-width Unicode characters (U+200B-200D, U+FEFF). These invisible characters can hide malicious code or be used for steganography.",
     severity: "high",
-    detect: (content) => {
+    detect: (content): UnicodeMatch[] => {
       return detectUnicodePattern(content, ZERO_WIDTH_REGEX, 3);
     },
   },
@@ -289,7 +289,7 @@ const UNICODE_RULES: UnicodeRule[] = [
     description:
       "File contains many Unicode variation selectors (U+FE00-FE0F). GlassWorm malware uses these to hide executable code.",
     severity: "critical",
-    detect: (content) => {
+    detect: (content): UnicodeMatch[] => {
       // GlassWorm uses hundreds of variation selectors; 50 is well above normal emoji use
       return detectUnicodePattern(content, VARIATION_SELECTOR_REGEX, 50);
     },
@@ -300,7 +300,7 @@ const UNICODE_RULES: UnicodeRule[] = [
     description:
       "File contains Unicode bidirectional override characters (U+202A-202E). This is the Trojan Source attack technique.",
     severity: "critical",
-    detect: (content, _filename, rangeOffsets) => {
+    detect: (content, _filename, rangeOffsets): UnicodeMatch[] => {
       return detectUnicodePattern(content, BIDI_OVERRIDE_REGEX, 1, rangeOffsets);
     },
   },
@@ -318,7 +318,7 @@ const UNICODE_RULES: UnicodeRule[] = [
     description:
       "File contains a token with Cyrillic look-alike characters: either mixed into Latin text (e.g., 'gооgle') or forming a domain label entirely from Cyrillic look-alikes (e.g., 'раураӏ.com'). Pure Cyrillic words outside domain-spoof contexts are not flagged.",
     severity: "high",
-    detect: (content) => {
+    detect: (content): UnicodeMatch[] => {
       return detectCyrillicHomoglyphs(content);
     },
   },
@@ -336,7 +336,7 @@ const UNICODE_RULES: UnicodeRule[] = [
     description:
       "File contains many invisible Unicode characters in proximity to code execution functions. Strong indicator of hidden malicious code.",
     severity: "critical",
-    detect: (content, _filename, rangeOffsets) => {
+    detect: (content, _filename, rangeOffsets): UnicodeMatch[] => {
       const suspiciousInvisible = new RegExp(
         `${VARIATION_SELECTOR_REGEX.source}|${BIDI_OVERRIDE_REGEX.source}`,
         "g",

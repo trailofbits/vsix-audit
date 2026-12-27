@@ -99,7 +99,7 @@ export function createYaraOutputReader(
     failed = false;
   }
   return {
-    write: (chunk) => {
+    write: (chunk): void => {
       let start = 0;
       for (let index = chunk.indexOf(0x0a); index !== -1; index = chunk.indexOf(0x0a, start)) {
         feed(chunk.subarray(start, index));
