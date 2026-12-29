@@ -71,7 +71,7 @@ async function sha256File(path) {
   return createHash("sha256").update(data).digest("hex");
 }
 
-/** @template {string} K @param {Record<K, number>} map @param {K} key @param {number} [amount] */
+/** @template {string} K @param {Partial<Record<K, number>>} map @param {K} key @param {number} [amount] */
 function increment(map, key, amount = 1) {
   map[key] = (map[key] ?? 0) + amount;
 }
