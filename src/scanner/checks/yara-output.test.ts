@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { createYaraOutputReader } from "#internal/scanner/checks/yara-output.js";
 
@@ -126,7 +126,7 @@ describe("streamed YARA records", () => {
   });
 
   it("preserves JSON values across arbitrary byte boundaries and Unicode strings", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(
         fc.jsonValue(),
         fc.array(fc.integer({ min: 1, max: 32 }), {

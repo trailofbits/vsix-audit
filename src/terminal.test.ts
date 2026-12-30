@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { printError, reportJson, terminalText } from "#internal/terminal.js";
 
@@ -18,7 +18,7 @@ describe("terminal text", () => {
   });
 
   it("never emits terminal or direction controls for arbitrary UTF-16 inputs", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(fc.array(fc.integer({ min: 0, max: 0xffff }), { maxLength: 100 }), (codes) => {
         const input = String.fromCharCode(...codes);
         const text = terminalText(input);
@@ -47,7 +47,7 @@ describe("machine reports", () => {
   });
 
   it("round-trips reports with the same values as JSON.stringify", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(fc.jsonValue(), (value) => {
         const output = reportJson({ value });
         // JSON.stringify normalizes negative zero to zero, including in nested values.

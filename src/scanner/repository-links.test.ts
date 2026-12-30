@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   collectRepositoryLinks,
@@ -105,7 +105,7 @@ describe("declared source links", () => {
 
   it("round-trips XML attribute entities in generated source URLs", () => {
     const characters = fc.array(fc.constantFrom(..."ab19&<>\"'".split("")), { maxLength: 30 });
-    fc.assert(
+    return fc.assert(
       fc.property(characters, (value) => {
         const url = `https://github.com/example/source?q=${value.join("")}`;
         const escaped = url
@@ -169,7 +169,7 @@ describe("GitHub URL normalization", () => {
         maxLength: 30,
       })
       .map((characters) => characters.join(""));
-    fc.assert(
+    return fc.assert(
       fc.property(name, name, (owner, repository) => {
         const expected = `https://github.com/${owner}/${repository}`;
         const urls = [
@@ -187,7 +187,7 @@ describe("GitHub URL normalization", () => {
   });
 
   it("keeps fuzzed text inside canonical GitHub repository URLs", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(fc.string({ maxLength: 4096 }), (value) => {
         const result = parseGitHubRepository(value);
         expect(
