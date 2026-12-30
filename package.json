@@ -61,7 +61,7 @@
     "commander": "15.1.0",
     "oxc-parser": "0.161.0",
     "picocolors": "1.1.1",
-    "sax": "1.6.1",
+    "sax": "2.0.0",
     "yauzl": "3.4.0"
   },
   "devDependencies": {
