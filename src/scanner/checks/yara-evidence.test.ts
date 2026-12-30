@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { evidenceLocation, readStringMatches } from "#internal/scanner/checks/yara-evidence.js";
 
