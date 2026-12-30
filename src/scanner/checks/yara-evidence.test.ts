@@ -38,7 +38,7 @@ describe("YARA-X string evidence parser", () => {
   });
 
   it("accepts only in-bounds integer offsets across arbitrary JSON input", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(fc.jsonValue(), (offset) => {
         const value = [{ identifier: "$a", match: "s", offset }];
         const valid =
@@ -96,7 +96,7 @@ describe("YARA-X evidence positions", () => {
   });
 
   it("maps UTF-8 byte offsets to one-based UTF-16 columns", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(
         fc.array(fc.constantFrom("a", "雪", "🦀", "\r", "\n", "é"), { maxLength: 80 }),
         (characters) => {

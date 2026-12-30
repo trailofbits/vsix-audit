@@ -126,7 +126,7 @@ describe("streamed YARA records", () => {
   });
 
   it("preserves JSON values across arbitrary byte boundaries and Unicode strings", () => {
-    fc.assert(
+    return fc.assert(
       fc.property(
         fc.jsonValue(),
         fc.array(fc.integer({ min: 1, max: 32 }), {
