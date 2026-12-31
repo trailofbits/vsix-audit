@@ -1,5 +1,4 @@
 import { createReadStream } from "node:fs";
-import { createHash } from "node:crypto";
 import { readdir, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import * as yauzl from "yauzl";
@@ -277,7 +276,6 @@ async function readArchiveEntry(
       size: content.length,
       compressedSize: entry.compressedSize,
       uncompressedSize: entry.uncompressedSize,
-      sha256: computeSha256(content),
       skipped: false,
     });
   } catch (error) {
@@ -530,10 +528,12 @@ function finishLoading(
   const manifestBuffer = files.get("package.json");
   if (!manifestBuffer) throw new Error(`Cannot load ${basePath}: missing package.json.`);
   const manifest = parseManifest(manifestBuffer, `${basePath}/package.json`);
-  archiveWarnings.push(...findManifestReferenceWarnings(manifest, files, archiveWarnings));
+  for (const warning of findManifestReferenceWarnings(manifest, files, archiveWarnings))
+    archiveWarnings.push(warning);
   return {
     manifest,
-    files,
+    // Sort once after resolving duplicate paths. Compare UTF-16 code units regardless of locale.
+    files: new Map([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
     basePath,
     artifacts,
     ...(archiveWarnings.length > 0 ? { archiveWarnings } : {}),
@@ -590,7 +590,6 @@ export async function loadDirectory(dirPath: string): Promise<VsixContents> {
         originalPath: filename,
         path: filename,
         size: content.length,
-        sha256: computeSha256(content),
         skipped: false,
       });
     }
@@ -627,8 +626,4 @@ export async function loadExtension(target: string): Promise<VsixContents> {
   } else {
     throw new Error(`Unsupported target: ${target}. Expected .vsix file or directory.`);
   }
-}
-
-export function computeSha256(content: Buffer): string {
-  return createHash("sha256").update(content).digest("hex");
 }

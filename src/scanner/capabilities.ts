@@ -1,4 +1,4 @@
-import type { Finding, Observation, ScanResult } from "#internal/scanner/types.js";
+import type { Finding, SourceObservation, ScanResult } from "#internal/scanner/types.js";
 
 export interface Evidence {
   file: string;
@@ -36,7 +36,7 @@ export function extractCapabilities(
   };
 }
 
-function evidence(observation: Observation): Evidence {
+function evidence(observation: SourceObservation): Evidence {
   return { ...observation.location, matched: observation.snippet };
 }
 
@@ -44,7 +44,9 @@ function buildCapabilityInfo(
   result: Pick<ScanResult, "observations" | "findings">,
   capability: keyof Capabilities,
 ): CapabilityInfo {
-  const matching = result.observations.filter((item) => item.capability === capability);
+  const matching = result.observations.filter(
+    (item): item is SourceObservation => "capability" in item && item.capability === capability,
+  );
   return {
     detected: matching.length > 0,
     summary: [...new Set(matching.map((item) => `${item.kind}: ${item.api}`))],

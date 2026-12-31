@@ -134,12 +134,11 @@ describe("scanExtension", () => {
       expect(combinedIds).toEqual(expect.arrayContaining(["GITHUB_SHA_EXECUTION"]));
       expect(combinedIds).toEqual(expect.arrayContaining(["LIFECYCLE_SCRIPT"]));
       expect(combinedIds).toEqual(expect.arrayContaining(["MALICIOUS_NPM_PACKAGE"]));
-      expect(combinedPackage.inventory.map((entry) => entry.name)).toEqual([
-        "Manifest",
-        "Execution",
-        "Deps",
-        "Intel",
-      ]);
+      expect(
+        combinedPackage.inventory
+          .filter((entry) => entry.status === "completed")
+          .map((entry) => entry.name),
+      ).toEqual(["Manifest", "Execution", "Deps", "Intel"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

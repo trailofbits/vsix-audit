@@ -39,13 +39,13 @@ const mutations = [
     file: "src/scanner/observed-values.ts",
     before:
       'const unresolved: ObservedValue = {\n    kind: "unresolved",\n' +
-      "    expression: source.slice(node.start, node.end).slice(0, 200),\n  };",
+      "    expression: sliceSnippet(source, node.start, Math.min(node.end, node.start + 200)),\n  };",
     after: 'const unresolved: ObservedValue = {kind: "literal", value: "guessed"};',
   },
   {
     name: "misreport source columns",
     file: "src/scanner/observations.ts",
-    before: "column: offsetToColumn(span.start, this.lines) + 1,",
+    before: "column: start.column,",
     after: "column: 1,",
   },
   {
@@ -54,7 +54,7 @@ const mutations = [
     before: "this.observations.push({",
     after:
       "if (this.observations.some(item => item.kind === operation.kind && " +
-      "item.location.line === offsetToLine(span.start, this.lines))) return; " +
+      "item.location.line === start.line)) return; " +
       "this.observations.push({",
   },
   {
@@ -73,7 +73,7 @@ const mutations = [
   },
   {
     name: "filter facts with severity",
-    file: "src/scanner/index.ts",
+    file: "src/scanner/report.ts",
     before: "    observations,",
     after: '    observations: options.severity === "critical" ? [] : observations,',
   },

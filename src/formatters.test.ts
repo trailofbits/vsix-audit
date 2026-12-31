@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   printBatchSummary,
@@ -11,6 +12,7 @@ import {
 import type { BatchScanResult, ScanResult } from "#internal/scanner/types.js";
 
 const result: ScanResult = {
+  manifest: {},
   observations: [],
   extension: { id: "test.extension", name: "extension", publisher: "test", version: "1.0.0" },
   findings: [
@@ -27,7 +29,13 @@ const result: ScanResult = {
   metadata: {
     scannedAt: "2026-10-31T00:00:00Z",
     scanDuration: 1,
-    coverage: { degraded: false, warnings: [], incompleteModules: [] },
+    coverage: {
+      degraded: false,
+      warnings: [],
+      completedModules: [],
+      skippedModules: [],
+      incompleteModules: [],
+    },
   },
 };
 
@@ -61,6 +69,7 @@ describe("registry batch reports", () => {
     expect(sarif.runs.map((run) => run.properties)).toEqual(
       registries.map((registry) => ({
         registry,
+        manifest: {},
         observations: [],
         coverage: result.metadata.coverage,
       })),
@@ -165,6 +174,8 @@ describe("batch diagnostics", () => {
         coverage: {
           degraded: true,
           warnings: [],
+          completedModules: [],
+          skippedModules: [],
           incompleteModules: [],
         },
       },
@@ -174,6 +185,22 @@ describe("batch diagnostics", () => {
     expect(report.runs[0]?.invocations?.[0]?.toolExecutionNotifications[0]?.message.text).toContain(
       "Incomplete scan coverage",
     );
+  });
+
+  it("distinguishes completed, incomplete and skipped modules in text reports", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    printTextReport({
+      ...result,
+      inventory: [
+        { name: "Manifest", status: "completed", description: "Activation events" },
+        { name: "AST", status: "incomplete", description: "Analysis", skipReason: "Parse error" },
+        { name: "YARA", status: "skipped", description: "Signatures" },
+      ],
+    });
+    const text = stripVTControlCharacters(log.mock.calls.flat().join("\n"));
+    expect(text).toMatch(/✓ Manifest +Activation events/);
+    expect(text).toMatch(/⚠ AST +Incomplete \(Parse error\)/);
+    expect(text).toMatch(/– YARA +Skipped/);
   });
 
   it("does not print a clean verdict for an incomplete individual scan", () => {
@@ -186,6 +213,8 @@ describe("batch diagnostics", () => {
         coverage: {
           degraded: true,
           warnings: ["Native behavior is unexamined"],
+          completedModules: [],
+          skippedModules: [],
           incompleteModules: [],
         },
       },
@@ -214,6 +243,8 @@ describe("batch diagnostics", () => {
         coverage: {
           degraded: true,
           warnings: [attack],
+          completedModules: [],
+          skippedModules: [],
           incompleteModules: [],
         },
       },
@@ -259,6 +290,8 @@ describe("batch diagnostics", () => {
           coverage: {
             degraded: true,
             warnings: ["YARA unavailable"],
+            completedModules: [],
+            skippedModules: [],
             incompleteModules: ["yara"],
           },
         },

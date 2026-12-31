@@ -1,6 +1,55 @@
 {
   "packages": [
     {
+      "name": "event-stream",
+      "affectedVersions": ["3.3.6"],
+      "advisory": "GHSA-mh6f-8j2x-4483",
+      "reason": "Release introduced the malicious flatmap-stream dependency",
+      "references": ["https://github.com/advisories/GHSA-mh6f-8j2x-4483"]
+    },
+    {
+      "name": "ua-parser-js",
+      "affectedVersions": ["0.7.29", "0.8.0", "1.0.0"],
+      "advisory": "GHSA-pjwm-rvh2-c87w",
+      "reason": "Compromised releases distributed malware",
+      "references": ["https://github.com/advisories/GHSA-pjwm-rvh2-c87w"]
+    },
+    {
+      "name": "coa",
+      "affectedVersions": ["2.0.3", "2.0.4", "2.1.1", "2.1.3", "3.0.1", "3.1.3"],
+      "advisory": "GHSA-73qr-pfmq-6rp8",
+      "reason": "Compromised releases distributed malware",
+      "references": ["https://github.com/advisories/GHSA-73qr-pfmq-6rp8"]
+    },
+    {
+      "name": "rc",
+      "affectedVersions": ["1.2.9", "1.3.9", "2.3.9"],
+      "advisory": "GHSA-g2q5-5433-rhrf",
+      "reason": "Compromised releases distributed malware",
+      "references": ["https://github.com/advisories/GHSA-g2q5-5433-rhrf"]
+    },
+    {
+      "name": "colors",
+      "affectedVersions": ["1.4.1", "1.4.2", "1.4.44-liberty-2"],
+      "advisory": "GHSA-gh88-3pxp-6fm8",
+      "reason": "Sabotaged releases introduced an infinite loop",
+      "references": ["https://github.com/advisories/GHSA-gh88-3pxp-6fm8"]
+    },
+    {
+      "name": "faker",
+      "affectedVersions": ["6.6.6"],
+      "advisory": "faker@6.6.6",
+      "reason": "The maintainer removed the implementation from this release, breaking consumers",
+      "references": ["https://snyk.io/blog/npm-faker-package-open-source-libraries/"]
+    },
+    {
+      "name": "node-ipc",
+      "affectedVersions": ["10.1.1", "10.1.2"],
+      "advisory": "GHSA-97m3-w2cp-4xx6",
+      "reason": "Releases included code to overwrite files in targeted locations",
+      "references": ["https://github.com/advisories/GHSA-97m3-w2cp-4xx6"]
+    },
+    {
       "name": "debug",
       "affectedVersions": ["4.4.2"],
       "advisory": "GHSA-4x49-vf9v-38px",

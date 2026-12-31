@@ -1,8 +1,16 @@
 import { makeZooData as emptyZooData } from "#internal/test-support/fixtures.js";
 import { makeContents } from "#internal/test-support/fixtures.js";
 import { describe, expect, it } from "vitest";
-import type { TelemetryServiceInfo, ZooData } from "#internal/scanner/types.js";
-import { checkTelemetry } from "#internal/scanner/checks/telemetry.js";
+import type { TelemetryServiceInfo, ZooData, VsixContents } from "#internal/scanner/types.js";
+import { checkTelemetry as detect } from "#internal/scanner/checks/telemetry.js";
+import { extractFeatures } from "#internal/scanner/extract.js";
+
+function checkTelemetry(contents: VsixContents, data: ZooData): ReturnType<typeof detect> {
+  const { inputs, observations } = extractFeatures(contents, { modules: ["telemetry"] });
+  const input = inputs[0];
+  if (input?.name !== "telemetry") throw new Error("Missing telemetry input");
+  return detect(input.data, observations, data.telemetryServices);
+}
 
 describe("unverified opt-out references", () => {
   it.each(["", "// vscode.env.isTelemetryEnabled\n", "void vscode.env.isTelemetryEnabled;\n"])(
@@ -65,6 +73,11 @@ describe("checkTelemetry", () => {
   // ============================================================================
 
   describe("SDK import detection", () => {
+    it("ignores imports that happen to name object properties", () => {
+      const contents = makeContents({ "main.js": 'require("constructor"); import "__proto__";' });
+      expect(checkTelemetry(contents, emptyZooData())).toEqual([]);
+    });
+
     it("detects ESM Sentry import", () => {
       const content = `
         import * as Sentry from "@sentry/node";
@@ -308,6 +321,21 @@ describe("checkTelemetry", () => {
   // ============================================================================
 
   describe("data collection analysis", () => {
+    it.each(['require("@sentry/node");', "https://example.invalid/collect "])(
+      "checks both edges of the 1,000-character window around %s",
+      (reference) => {
+        const fields = (source: string): unknown => {
+          const findings = checkTelemetry(makeContents({ "main.js": source }), makeZooData());
+          return findings[0]?.metadata?.["dataCollected"];
+        };
+        expect(fields("userId".padEnd(1000) + reference)).toEqual(["user_id"]);
+        expect(fields("userId".padEnd(1001) + reference)).toEqual([]);
+        expect(fields(reference.padEnd(994) + "userId")).toEqual(["user_id"]);
+        expect(fields(reference.padEnd(995) + "userId")).toEqual([]);
+        expect(fields(reference.padEnd(992) + "filePaths")).toEqual(["file_paths"]);
+      },
+    );
+
     it("detects common telemetry data fields", () => {
       const content = `
         import * as Sentry from "@sentry/node";

@@ -4,13 +4,28 @@ import type {
   BatchScanResult,
   IntelMode,
   ModuleName,
+  ObservationLimits,
   ScanOptions,
   ScanResult,
 } from "#internal/scanner/types.js";
 
-export interface CliScanOptions extends Omit<ScanOptions, "intel"> {
+export interface CliScanOptions extends Omit<ScanOptions, "intel" | "observationLimits"> {
   module?: string;
+  observationLimit?: ObservationLimits;
   threatIntel?: string | false;
+}
+
+function parseObservationLimit(value: string, previous: ObservationLimits = {}): ObservationLimits {
+  const [kind, count, extra] = value.split("=");
+  if (
+    kind === undefined ||
+    kind === "" ||
+    count === undefined ||
+    !/^\d+$/.test(count) ||
+    extra !== undefined
+  )
+    throw new InvalidArgumentError("Use --observation-limit kind=count with a positive integer.");
+  return { ...previous, [kind]: Number(count) };
 }
 
 /** Add the scanner controls shared by single-target and installed-extension scans. */
@@ -21,6 +36,11 @@ export function configureScanOptions(command: Command): Command {
     .option(
       "-m, --module <names>",
       "Run specific modules (comma-separated: " + MODULE_NAMES.join(",") + ")",
+    )
+    .option(
+      "--observation-limit <kind=count>",
+      "Set a per-file observation limit for one kind (repeatable)",
+      parseObservationLimit,
     )
     .option("--threat-intel <mode>", "Threat intelligence mode (local, none)", "local")
     .option("--no-threat-intel", "Disable threat-intelligence datasets, keeping generic detections")
@@ -45,7 +65,7 @@ export function parseScanOptions(options: CliScanOptions): ScanOptions {
   const scanOptions: ScanOptions = {
     output: options.output,
     severity: options.severity,
-
+    ...(options.observationLimit && { observationLimits: options.observationLimit }),
     intel: intel as IntelMode,
     profile: options.profile === true,
     strict: options.strict === true,

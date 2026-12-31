@@ -43,6 +43,8 @@ describe("clean corpus manifest", () => {
           {
             degraded: variation !== "wrong status",
             warnings: actualWarnings,
+            completedModules: [],
+            skippedModules: [],
             incompleteModules: variation === "wrong module" ? ["ast"] : ["yara"],
           },
         );
@@ -79,11 +81,19 @@ describe("clean corpus manifest", () => {
       validateCleanCorpusCoverage(entry, {
         degraded: true,
         warnings: ["YARA-X not installed"],
+        completedModules: [],
+        skippedModules: [],
         incompleteModules: ["yara"],
       });
     }).toThrow("unexpected scan coverage");
     expect(() => {
-      validateCleanCorpusCoverage(entry, { degraded: false, warnings: [], incompleteModules: [] });
+      validateCleanCorpusCoverage(entry, {
+        degraded: false,
+        warnings: [],
+        completedModules: [],
+        skippedModules: [],
+        incompleteModules: [],
+      });
     }).not.toThrow();
   });
   it("rejects critical findings from rules that are not in a fixed identifier list", () => {

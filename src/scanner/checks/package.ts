@@ -1,33 +1,17 @@
-import { isScannable, SCANNABLE_EXTENSIONS_PATTERN } from "#internal/scanner/constants.js";
 import type {
   BlocklistEntry,
   Finding,
+  ImportObservation,
+  ManifestDeclarations,
+  Observation,
   PackageMetadata,
   MaliciousNpmVersionAdvisory,
-  VsixContents,
-  VsixManifest,
-  ZooData,
+  DependencyObservation,
+  PackageIntel,
 } from "#internal/scanner/types.js";
-import {
-  computeLineStarts,
-  extensionId,
-  findLineNumberByIndex,
-  getStringContent,
-} from "#internal/scanner/utils.js";
-
-type PackageVersionEvidenceSource =
-  | "package-lock"
-  | "npm-shrinkwrap"
-  | "package-lock-v1"
-  | "npm-shrinkwrap-v1"
-  | "bundled-node-module";
-
-interface InstalledPackageEvidence {
-  name: string;
-  version: string;
-  source: PackageVersionEvidenceSource;
-  file: string;
-}
+import type { Evidence } from "#internal/scanner/extract.js";
+import type { DependencyEvidence } from "#internal/scanner/extractors/dependencies.js";
+import { sliceSnippet } from "#internal/scanner/utils.js";
 
 // Known-good packages that are NOT typosquats despite edit distance
 // These are legitimate packages that happen to be similar to popular packages
@@ -130,17 +114,6 @@ const MALICIOUS_SCRIPT_PATTERNS = [
   { pattern: /keychain|keyring/i, desc: "System keychain access" },
 ];
 
-const TASK_EXECUTION_PATTERN = /\b[\w$.]*executeTask\s*\(/;
-const TASK_CONSTRUCTION_PATTERN = /\bnew\s+[\w$.]*Task\s*\(/;
-const SHELL_EXECUTION_PATTERN = /\b[\w$.]*ShellExecution\s*\(/;
-const PROCESS_LAUNCH_PATTERN =
-  /\b(?:child_process|execFileSync|execFile|execSync|exec|spawnSync|spawn|fork)\b/;
-const HIDDEN_TASK_PATTERN =
-  /presentationOptions\.(?:focus|echo)\s*=\s*(?:false|!1)|presentationOptions\.reveal\s*=\s*(?:[\w$.]*Never|0)/;
-const NPX_EXECUTION_PATTERN = /\b(?:npx|npm\s+(?:exec|x))\b/i;
-const GITHUB_SHA_REF_PATTERN = /github:([a-z0-9_.-]+\/[a-z0-9_.-]+)#([0-9a-f]{7,40}|\$\{[^}]+\})/i;
-const COMMIT_SHA_PATTERN = /\b[0-9a-f]{40}\b/i;
-
 function levenshteinDistance(a: string, b: string): number {
   const matrix: number[][] = [];
 
@@ -174,7 +147,10 @@ function levenshteinDistance(a: string, b: string): number {
   return matrix[b.length]?.[a.length] ?? 0;
 }
 
-function checkTyposquatting(pkgName: string): { target: string; distance: number } | null {
+function checkTyposquatting(
+  pkgName: string,
+  declared: boolean,
+): { target: string; distance: number; listed: boolean } | null {
   const lowerName = pkgName.toLowerCase();
 
   // Skip known-good packages that are NOT typosquats
@@ -185,11 +161,13 @@ function checkTyposquatting(pkgName: string): { target: string; distance: number
   // First check known typosquats
   for (const [popular, typos] of POPULAR_PACKAGES) {
     if (typos.includes(lowerName)) {
-      return { target: popular, distance: 1 };
+      return { target: popular, distance: levenshteinDistance(lowerName, popular), listed: true };
     }
   }
 
-  // Then check by edit distance for short package names
+  // Bare imports in bundles, examples and tests may not refer to an npm dependency.
+  if (!declared) return null;
+
   for (const [popular] of POPULAR_PACKAGES) {
     // Only check if package name is similar length
     if (Math.abs(pkgName.length - popular.length) > 2) continue;
@@ -197,7 +175,7 @@ function checkTyposquatting(pkgName: string): { target: string; distance: number
     const distance = levenshteinDistance(lowerName, popular);
     // Flag if edit distance is 1-2 and names are not identical
     if (distance > 0 && distance <= 2 && lowerName !== popular) {
-      return { target: popular, distance };
+      return { target: popular, distance, listed: false };
     }
   }
 
@@ -217,9 +195,8 @@ function matchesWildcard(extensionId: string, pattern: string): boolean {
   return lowerId === lowerPattern;
 }
 
-export function checkBlocklist(manifest: VsixManifest, blocklist: BlocklistEntry[]): Finding[] {
+export function checkBlocklist(id: string, blocklist: BlocklistEntry[]): Finding[] {
   const findings: Finding[] = [];
-  const id = extensionId(manifest);
 
   for (const entry of blocklist) {
     if (matchesWildcard(id, entry.id)) {
@@ -246,7 +223,7 @@ export function checkBlocklist(manifest: VsixManifest, blocklist: BlocklistEntry
 
 // --- Manifest checks ---
 
-export function checkActivationEvents(manifest: VsixManifest): Finding[] {
+export function checkActivationEvents(manifest: ManifestDeclarations): Finding[] {
   const findings: Finding[] = [];
 
   if (manifest.activationEvents?.includes("*") === true) {
@@ -299,15 +276,15 @@ export function checkActivationEvents(manifest: VsixManifest): Finding[] {
   return findings;
 }
 
-export function checkThemeAbuse(manifest: VsixManifest): Finding[] {
-  const findings: Finding[] = [];
-  const hasMain = Boolean(manifest.main) || Boolean(manifest.browser);
-  const hasThemes =
-    (manifest.contributes?.themes?.length ?? 0) > 0 ||
-    (manifest.contributes?.iconThemes?.length ?? 0) > 0;
-
-  if (hasThemes && hasMain) {
-    findings.push({
+export function checkThemeAbuse(observations: readonly Observation[]): Finding[] {
+  const contributions = observations.find((item) => item.kind === "theme-contributions");
+  if (!contributions) return [];
+  const main = observations.find((item) => item.kind === "node-entry-point")?.path;
+  const browser = observations.find((item) => item.kind === "web-entry-point")?.path;
+  const hasEntryPoint = Boolean(main) || Boolean(browser);
+  if (!hasEntryPoint) return [];
+  return [
+    {
       id: "THEME_WITH_CODE",
       title: "Theme extension has code entry point",
       description:
@@ -318,10 +295,10 @@ export function checkThemeAbuse(manifest: VsixManifest): Finding[] {
         file: "package.json",
       },
       metadata: {
-        main: manifest.main,
-        browser: manifest.browser,
-        themes: manifest.contributes?.themes?.length ?? 0,
-        iconThemes: manifest.contributes?.iconThemes?.length ?? 0,
+        main,
+        browser,
+        themes: contributions.themes,
+        iconThemes: contributions.iconThemes,
         legitimateUses: [
           "Theme packs with additional commands",
           "Theme switchers",
@@ -333,13 +310,11 @@ export function checkThemeAbuse(manifest: VsixManifest): Finding[] {
           "Known malware pattern",
         ],
       },
-    });
-  }
-
-  return findings;
+    },
+  ];
 }
 
-export function checkSuspiciousPermissions(manifest: VsixManifest): Finding[] {
+export function checkSuspiciousPermissions(manifest: ManifestDeclarations): Finding[] {
   const findings: Finding[] = [];
 
   const extensionDependencies = manifest.extensionDependencies;
@@ -377,28 +352,53 @@ export function checkSuspiciousPermissions(manifest: VsixManifest): Finding[] {
 
 // --- Dependency checks ---
 
+/** Prefer existing declaration findings and retain the first source site for other packages. */
+function* packageReferences(
+  declared: Record<string, string>,
+  imports: readonly ImportObservation[],
+): Generator<{ name: string; reference?: ImportObservation }> {
+  const seen = new Set<string>();
+  for (const name of Object.keys(declared)) {
+    seen.add(name.toLowerCase());
+    yield { name };
+  }
+  for (const reference of imports) {
+    const name = reference.packageName;
+    if (name === undefined || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    yield { name, reference };
+  }
+}
+
+function packageLocation(reference?: ImportObservation): NonNullable<Finding["location"]> {
+  if (!reference) return { file: "package.json" };
+  const { file, line, column } = reference.location;
+  return { file, line, column };
+}
+
 export function checkMaliciousPackages(
   packageJson: PackageMetadata,
   maliciousPackages: Set<string>,
+  imports: readonly ImportObservation[] = [],
 ): Finding[] {
   const findings: Finding[] = [];
-  // Only check runtime dependencies, not devDependencies
-  // devDependencies aren't bundled in .vsix files and only used during development
+  // A devDependency declaration alone is insufficient. A source reference is separate evidence.
   const deps = packageJson.dependencies ?? {};
 
-  for (const pkgName of Object.keys(deps)) {
+  for (const { name: pkgName, reference } of packageReferences(deps, imports)) {
     if (maliciousPackages.has(pkgName.toLowerCase())) {
       findings.push({
         id: "MALICIOUS_NPM_PACKAGE",
         title: "Known malicious npm package",
-        description: `Dependency "${pkgName}" is a known malicious npm package. This package has been identified in previous attacks and should be removed immediately.`,
+        description: reference
+          ? `Source text references "${pkgName}", a known malicious npm package. Verify whether the extension loads it.`
+          : `Dependency "${pkgName}" is a known malicious npm package. This package has been identified in previous attacks and should be removed immediately.`,
         severity: "critical",
         category: "dependency",
-        location: {
-          file: "package.json",
-        },
+        location: packageLocation(reference),
         metadata: {
           package: pkgName,
+          ...(reference ? { evidenceSource: reference.kind, matched: reference.specifier } : {}),
         },
       });
     }
@@ -407,199 +407,33 @@ export function checkMaliciousPackages(
   return findings;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function getStringField(record: Record<string, unknown>, field: string): string | null {
-  const value = record[field];
-  return typeof value === "string" ? value : null;
-}
-
-function isDevOnlyLockEntry(record: Record<string, unknown>, inheritedDev = false): boolean {
-  return inheritedDev || record["dev"] === true || record["devOptional"] === true;
-}
-
-function packageNameFromNodeModulesPath(path: string): string | null {
-  const marker = "node_modules/";
-  const markerIndex = path.lastIndexOf(marker);
-  if (markerIndex === -1) return null;
-
-  const parts = path.slice(markerIndex + marker.length).split("/");
-  const first = parts[0];
-  if (first === undefined || first === "") return null;
-
-  if (first.startsWith("@")) {
-    const second = parts[1];
-    return second !== undefined && second !== "" ? `${first}/${second}` : null;
-  }
-
-  return first;
-}
-
-function addPackageEvidence(
-  evidenceByPackageVersion: Map<string, InstalledPackageEvidence>,
-  evidence: InstalledPackageEvidence,
-): void {
-  const key = `${evidence.name.toLowerCase()}@${evidence.version}`;
-  const existing = evidenceByPackageVersion.get(key);
-  if (!existing || evidence.source === "bundled-node-module") {
-    evidenceByPackageVersion.set(key, evidence);
-  }
-}
-
-function collectPackageLockV1Dependencies(
-  dependencies: Record<string, unknown>,
-  source: "package-lock-v1" | "npm-shrinkwrap-v1",
-  inheritedDev: boolean,
-  evidence: InstalledPackageEvidence[],
-): void {
-  for (const [name, entry] of Object.entries(dependencies)) {
-    if (!isRecord(entry)) continue;
-
-    const devOnly = isDevOnlyLockEntry(entry, inheritedDev);
-    const version = getStringField(entry, "version");
-    if (!devOnly && version !== null && version !== "") {
-      evidence.push({
-        name: name.toLowerCase(),
-        version,
-        source,
-        file: source === "package-lock-v1" ? "package-lock.json" : "npm-shrinkwrap.json",
-      });
-    }
-
-    const nested = entry["dependencies"];
-    if (isRecord(nested)) {
-      collectPackageLockV1Dependencies(nested, source, devOnly, evidence);
-    }
-  }
-}
-
-function collectPackageLockEvidence(
-  lockfileName: "package-lock.json" | "npm-shrinkwrap.json",
-  content: string,
-  findings: Finding[],
-): InstalledPackageEvidence[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content);
-  } catch (error) {
-    findings.push({
-      id: "PARSE_FAILURE_PACKAGE_LOCK",
-      title: "Malformed npm lockfile",
-      description:
-        `${lockfileName} could not be parsed. ` +
-        "Version-aware malicious npm package checks are skipped for this lockfile.",
-      severity: "low",
-      category: "pattern",
-      location: { file: lockfileName },
-      metadata: {
-        error: error instanceof Error ? error.message : String(error),
-      },
-    });
-    return [];
-  }
-
-  if (!isRecord(parsed)) return [];
-
-  const evidence: InstalledPackageEvidence[] = [];
-  const source: PackageVersionEvidenceSource =
-    lockfileName === "package-lock.json" ? "package-lock" : "npm-shrinkwrap";
-
-  const packages = parsed["packages"];
-  if (isRecord(packages)) {
-    for (const [path, entry] of Object.entries(packages)) {
-      if (path === "" || !isRecord(entry) || isDevOnlyLockEntry(entry)) continue;
-
-      const name = packageNameFromNodeModulesPath(path);
-      const version = getStringField(entry, "version");
-      if (name === null || name === "" || version === null || version === "") continue;
-
-      evidence.push({
-        name: name.toLowerCase(),
-        version,
-        source,
-        file: lockfileName,
-      });
-    }
-  }
-
-  const dependencies = parsed["dependencies"];
-  if (isRecord(dependencies)) {
-    collectPackageLockV1Dependencies(
-      dependencies,
-      lockfileName === "package-lock.json" ? "package-lock-v1" : "npm-shrinkwrap-v1",
-      false,
-      evidence,
-    );
-  }
-
-  return evidence;
-}
-
-function collectBundledPackageEvidence(contents: VsixContents): InstalledPackageEvidence[] {
-  const evidence: InstalledPackageEvidence[] = [];
-
-  for (const [filename, buffer] of contents.files) {
-    if (!filename.includes("node_modules/") || !filename.endsWith("/package.json")) continue;
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(getStringContent(contents, filename, buffer));
-    } catch {
-      continue;
-    }
-
-    if (!isRecord(parsed)) continue;
-
-    const fallbackName = packageNameFromNodeModulesPath(filename);
-    const name = getStringField(parsed, "name") ?? fallbackName;
-    const version = getStringField(parsed, "version");
-    if (name === null || name === "" || version === null || version === "") continue;
-
-    evidence.push({
-      name: name.toLowerCase(),
-      version,
-      source: "bundled-node-module",
-      file: filename,
-    });
-  }
-
-  return evidence;
-}
-
-function collectInstalledPackageEvidence(
-  contents: VsixContents,
-  findings: Finding[],
-): InstalledPackageEvidence[] {
-  const evidenceByPackageVersion = new Map<string, InstalledPackageEvidence>();
-
-  for (const lockfileName of ["package-lock.json", "npm-shrinkwrap.json"] as const) {
-    const lockfile = contents.files.get(lockfileName);
-    if (!lockfile) continue;
-
-    const lockfileContent = getStringContent(contents, lockfileName, lockfile);
-    for (const evidence of collectPackageLockEvidence(lockfileName, lockfileContent, findings)) {
-      addPackageEvidence(evidenceByPackageVersion, evidence);
-    }
-  }
-
-  for (const evidence of collectBundledPackageEvidence(contents)) {
-    addPackageEvidence(evidenceByPackageVersion, evidence);
-  }
-
-  return [...evidenceByPackageVersion.values()];
-}
-
 export function checkMaliciousPackageVersions(
-  contents: VsixContents,
+  dependencies: DependencyEvidence,
   maliciousVersionAdvisories: Map<string, MaliciousNpmVersionAdvisory[]>,
 ): Finding[] {
   const findings: Finding[] = [];
   if (maliciousVersionAdvisories.size === 0) return findings;
+  for (const { file, error } of dependencies.errors) {
+    if (file !== "package-lock.json" && file !== "npm-shrinkwrap.json") continue;
+    findings.push({
+      id: "PARSE_FAILURE_PACKAGE_LOCK",
+      title: "Malformed npm lockfile",
+      description: `${file} could not be parsed. Version-aware malicious npm package checks are skipped for this lockfile.`,
+      severity: "low",
+      category: "pattern",
+      location: { file },
+      metadata: { error },
+    });
+  }
 
-  for (const installed of collectInstalledPackageEvidence(contents, findings)) {
-    const advisories = maliciousVersionAdvisories.get(installed.name);
+  // Prefer bundled evidence for a finding, retaining every source in the inventory.
+  const versions = new Map<string, DependencyObservation>();
+  for (const item of dependencies.observations) {
+    const key = `${item.name.toLowerCase()}@${item.version}`;
+    if (!versions.has(key) || item.source === "bundled-node-module") versions.set(key, item);
+  }
+  for (const installed of versions.values()) {
+    const advisories = maliciousVersionAdvisories.get(installed.name.toLowerCase());
     if (!advisories) continue;
 
     for (const advisory of advisories) {
@@ -614,7 +448,7 @@ export function checkMaliciousPackageVersions(
         severity: "critical",
         category: "dependency",
         location: {
-          file: installed.file,
+          file: installed.location.file,
         },
         metadata: {
           package: installed.name,
@@ -636,27 +470,30 @@ export function checkMaliciousPackageVersions(
   return findings;
 }
 
-export function checkTyposquattingPackages(packageJson: PackageMetadata): Finding[] {
+export function checkTyposquattingPackages(
+  packageJson: PackageMetadata,
+  imports: readonly ImportObservation[] = [],
+): Finding[] {
   const findings: Finding[] = [];
   const allDeps = {
     ...packageJson.dependencies,
     ...packageJson.devDependencies,
   };
 
-  for (const pkgName of Object.keys(allDeps)) {
-    const typosquat = checkTyposquatting(pkgName);
+  for (const { name: pkgName, reference } of packageReferences(allDeps, imports)) {
+    const typosquat = checkTyposquatting(pkgName, reference === undefined);
     if (typosquat) {
       findings.push({
         id: "TYPOSQUAT_PACKAGE",
         title: "Potential typosquatting package",
-        description: `Dependency "${pkgName}" is suspiciously similar to popular package "${typosquat.target}" (edit distance: ${typosquat.distance}). This may be a typosquatting attack.`,
-        severity: "high",
+        description: `${reference ? "Imported name" : "Dependency"} "${pkgName}" is suspiciously similar to popular package "${typosquat.target}" (edit distance: ${typosquat.distance}). This may be a typosquatting attack.`,
+        severity: typosquat.listed ? "high" : "medium",
         category: "dependency",
-        location: {
-          file: "package.json",
-        },
+        location: packageLocation(reference),
         metadata: {
           package: pkgName,
+          matchType: typosquat.listed ? "listed" : "edit-distance",
+          ...(reference ? { evidenceSource: reference.kind, matched: reference.specifier } : {}),
           similar_to: typosquat.target,
           edit_distance: typosquat.distance,
         },
@@ -674,6 +511,7 @@ export function checkLifecycleScripts(packageJson: PackageMetadata): Finding[] {
   for (const scriptName of DANGEROUS_SCRIPTS) {
     const scriptContent = scripts[scriptName];
     if (scriptContent === undefined || scriptContent === "") continue;
+    const content = sliceSnippet(scriptContent, 0, 200);
 
     // Check for malicious patterns in the script
     for (const { pattern, desc } of MALICIOUS_SCRIPT_PATTERNS) {
@@ -690,7 +528,7 @@ export function checkLifecycleScripts(packageJson: PackageMetadata): Finding[] {
           },
           metadata: {
             script: scriptName,
-            content: scriptContent.slice(0, 200),
+            content,
             pattern: desc,
           },
         });
@@ -717,7 +555,7 @@ export function checkLifecycleScripts(packageJson: PackageMetadata): Finding[] {
         },
         metadata: {
           script: scriptName,
-          content: scriptContent.slice(0, 200),
+          content,
         },
       });
     }
@@ -726,157 +564,42 @@ export function checkLifecycleScripts(packageJson: PackageMetadata): Finding[] {
   return findings;
 }
 
-interface ExecutionFile {
-  filename: string;
-  content: string;
-  lineStarts: number[];
-  task: RegExpExecArray | null;
-  shell: RegExpExecArray | null;
-  launchesTask: boolean;
-}
-
-function hiddenTaskFindings(file: ExecutionFile): Finding[] {
-  if (!file.launchesTask || file.task === null || !HIDDEN_TASK_PATTERN.test(file.content))
-    return [];
-  return [
-    {
-      id: "BACKGROUND_TASK_EXECUTION",
-      capabilities: ["execution"],
-      title: "Hidden VS Code task execution",
-      description:
-        `File "${file.filename}" creates and executes a VS Code task while suppressing task UI. ` +
-        "This is a strong indicator of background command execution.",
-      severity: "high",
-      category: "pattern",
-      location: {
-        file: file.filename,
-        line: findLineNumberByIndex(file.content, file.task.index, file.lineStarts),
-      },
-      metadata: { hiddenTask: true },
-    },
-  ];
-}
-
-function githubExecutionFindings(file: ExecutionFile): Finding[] {
-  if (!NPX_EXECUTION_PATTERN.test(file.content)) return [];
-  const match = GITHUB_SHA_REF_PATTERN.exec(file.content);
-  if (match === null) return [];
-  const [, repo, ref] = match;
-  if (repo === undefined || ref === undefined) return [];
-  const interpolated = ref.startsWith("${");
-  if (interpolated && !COMMIT_SHA_PATTERN.test(file.content)) return [];
-  const reference = interpolated
-    ? { display: "…", evidence: "interpolated" }
-    : { display: ref, evidence: ref };
-  return [
-    {
-      id: "GITHUB_SHA_EXECUTION",
-      capabilities: ["execution"],
-      title: "Executes npx/npm command from GitHub commit",
-      description:
-        `File "${file.filename}" executes an npx/npm command against ` +
-        `github:${repo}#${reference.display}. Running code directly from ` +
-        "a GitHub commit inside extension runtime is highly suspicious.",
-      severity: "critical",
-      category: "pattern",
-      location: {
-        file: file.filename,
-        line: findLineNumberByIndex(file.content, match.index, file.lineStarts),
-      },
-      metadata: { repo, ref: reference.evidence, command: match[0] },
-    },
-  ];
-}
-
-interface StartupExecution {
-  filename: string;
-  line?: number;
-  kind: "task" | "process";
-}
-
-function startupExecution(file: ExecutionFile): StartupExecution | undefined {
-  if (!file.launchesTask && !PROCESS_LAUNCH_PATTERN.test(file.content)) return undefined;
-  const anchor = file.task ?? file.shell;
-  return {
-    filename: file.filename,
-    kind: file.launchesTask ? "task" : "process",
-    ...(anchor === null
-      ? {}
-      : { line: findLineNumberByIndex(file.content, anchor.index, file.lineStarts) }),
-  };
-}
-
-function startupFinding(execution: StartupExecution): Finding {
-  return {
-    id: "STARTUP_EXECUTION_CHAIN",
-    capabilities: ["execution"],
-    title: "Startup activation triggers command execution",
-    description:
-      `Extension activates on "onStartupFinished" and ${execution.kind}-launches ` +
-      `from "${execution.filename}". This combination materially raises the risk ` +
-      "of unattended code execution at editor startup.",
-    severity: "high",
-    category: "manifest",
-    location: {
-      file: execution.filename,
-      ...(execution.line === undefined ? {} : { line: execution.line }),
-    },
-    metadata: { activationEvent: "onStartupFinished", executionKind: execution.kind },
-  };
-}
-
-function executionFile(filename: string, content: string): ExecutionFile {
-  const task = TASK_EXECUTION_PATTERN.exec(content);
-  const shell = SHELL_EXECUTION_PATTERN.exec(content);
-  return {
-    filename,
-    content,
-    task,
-    shell,
-    lineStarts: computeLineStarts(content),
-    launchesTask: task !== null && (TASK_CONSTRUCTION_PATTERN.test(content) || shell !== null),
-  };
-}
-
-/** Detect runtime task and package execution, preserving the evidence for each behavior. */
-export function checkExecutionPatterns(contents: VsixContents): Finding[] {
-  const findings: Finding[] = [];
-  const startupFiles: StartupExecution[] = [];
-  const startsOnStartup =
-    contents.manifest.activationEvents?.includes("onStartupFinished") === true;
-  for (const [filename, buffer] of contents.files) {
-    if (!isScannable(filename, SCANNABLE_EXTENSIONS_PATTERN)) continue;
-    const file = executionFile(filename, getStringContent(contents, filename, buffer));
-    findings.push(...hiddenTaskFindings(file), ...githubExecutionFindings(file));
-    const execution = startsOnStartup ? startupExecution(file) : undefined;
-    if (execution !== undefined) startupFiles.push(execution);
-  }
-  const startup = startupFiles.find((file) => file.kind === "task") ?? startupFiles[0];
-  if (startup !== undefined) findings.push(startupFinding(startup));
-  return findings;
-}
-
 // --- Main export ---
 
-export function checkManifest(contents: VsixContents): Finding[] {
+export function checkManifest(
+  manifest: ManifestDeclarations,
+  observations: readonly Observation[],
+): Finding[] {
   return [
-    ...checkActivationEvents(contents.manifest),
-    ...checkThemeAbuse(contents.manifest),
-    ...checkSuspiciousPermissions(contents.manifest),
+    ...checkActivationEvents(manifest),
+    ...checkThemeAbuse(observations),
+    ...checkSuspiciousPermissions(manifest),
   ];
 }
 
-export function checkDependencyHeuristics(contents: VsixContents): Finding[] {
-  return [
-    ...checkTyposquattingPackages(contents.manifest),
-    ...checkLifecycleScripts(contents.manifest),
-  ];
+export function checkDependencyHeuristics(
+  manifest: PackageMetadata,
+  imports: readonly ImportObservation[] = [],
+): Finding[] {
+  return [...checkTyposquattingPackages(manifest, imports), ...checkLifecycleScripts(manifest)];
 }
 
-export function checkPackageIntel(contents: VsixContents, zooData: ZooData): Finding[] {
+export function checkPackageIntel(
+  evidence: Pick<Evidence, "extension" | "manifest" | "observations">,
+  errors: DependencyEvidence["errors"],
+  zooData: PackageIntel,
+  imports: readonly ImportObservation[] = [],
+): Finding[] {
+  const versions = evidence.observations.filter((item) => item.kind === "dependency-version");
+  // A release-specific advisory takes precedence even if a custom dataset also lists the name.
+  const maliciousNames = new Set(zooData.maliciousNpmPackages);
+  for (const name of zooData.maliciousNpmVersions.keys()) maliciousNames.delete(name);
   return [
-    ...checkBlocklist(contents.manifest, zooData.blocklist),
-    ...checkMaliciousPackageVersions(contents, zooData.maliciousNpmVersions),
-    ...checkMaliciousPackages(contents.manifest, zooData.maliciousNpmPackages),
+    ...checkBlocklist(evidence.extension.id, zooData.blocklist),
+    ...checkMaliciousPackageVersions(
+      { observations: versions, errors },
+      zooData.maliciousNpmVersions,
+    ),
+    ...checkMaliciousPackages(evidence.manifest, maliciousNames, imports),
   ];
 }

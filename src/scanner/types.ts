@@ -36,6 +36,8 @@ export interface ScanOptions {
   output: OutputFormat;
   severity: Severity;
   modules?: ModuleName[];
+  /** Override the number of observations retained per kind in each file. */
+  observationLimits?: ObservationLimits;
   profile?: boolean;
   strict?: boolean;
   requireYara?: boolean;
@@ -69,7 +71,7 @@ export const CAPABILITY_NAMES = [
 ] as const;
 export type Capability = (typeof CAPABILITY_NAMES)[number];
 
-export type ObservationKind =
+export type SourceObservationKind =
   | "network-request"
   | "network-client"
   | "file-read"
@@ -88,8 +90,8 @@ export type ObservedValue =
   | { kind: "unresolved"; expression: string };
 
 /** A source observation describes syntax, without asserting reachability or maliciousness. */
-export interface Observation {
-  kind: ObservationKind;
+export interface SourceObservation {
+  kind: SourceObservationKind;
   capability: Capability;
   api: string;
   evidence: "call" | "import";
@@ -108,6 +110,209 @@ export interface Observation {
     end: number;
   };
 }
+
+/** Declarations in the root package.json, independent of whether their files are present. */
+export type ManifestObservation =
+  | {
+      kind: "theme-contributions";
+      themes: number;
+      iconThemes: number;
+      location: { file: "package.json"; pointer: "/contributes" };
+    }
+  | {
+      kind: "node-entry-point";
+      path: string;
+      location: { file: "package.json"; pointer: "/main" };
+    }
+  | {
+      kind: "web-entry-point";
+      path: string;
+      location: { file: "package.json"; pointer: "/browser" };
+    };
+
+/** A version recorded in an npm lockfile or in a bundled package's own manifest. */
+export interface DependencyObservation {
+  kind: "dependency-version";
+  name: string;
+  version: string;
+  source:
+    | "package-lock"
+    | "npm-shrinkwrap"
+    | "package-lock-v1"
+    | "npm-shrinkwrap-v1"
+    | "bundled-node-module";
+  location: { file: string; pointer: string };
+}
+
+/** One-based line and column, zero-based UTF-16 offsets with an exclusive end. */
+export interface TextMatchLocation {
+  file: string;
+  line: number;
+  column: number;
+  start: number;
+  end: number;
+}
+
+/** Literal module reference found in source text, independently of AST parsing. */
+export interface ImportObservation {
+  kind: "import-reference";
+  syntax: "import" | "require" | "dynamic-import";
+  specifier: string;
+  /** Root package name for bare npm specifiers, including scoped subpaths. */
+  packageName?: string;
+  location: TextMatchLocation;
+}
+
+/** A text match alone does not establish that the referenced operation runs. */
+export interface ExecutionObservation {
+  kind: "execution-reference";
+  pattern:
+    | "executeTask"
+    | "newTask"
+    | "shellExecution"
+    | "process"
+    | "presentation"
+    | "npm"
+    | "github"
+    | "commit";
+  matched: string;
+  location: TextMatchLocation;
+  /** For process names, whether the text that follows looks like a normal or optional call. */
+  callLike?: boolean;
+  github?: { repo: string; ref: string };
+}
+
+/** Raw HTTP(S) text match. The URL may be invalid or appear in a comment. */
+export interface UrlObservation {
+  kind: "url-reference";
+  url: string;
+  location: TextMatchLocation;
+}
+
+/** A field name in script text. Its presence alone says nothing about transmission. */
+export interface TelemetryFieldObservation {
+  kind: "telemetry-field";
+  field: string;
+  matched: string;
+  /** First occurrence of this exact spelling in the file. */
+  location: TextMatchLocation;
+  /** All start offsets, including the first, in UTF-16 code units. */
+  offsets: number[];
+}
+
+export interface RepositoryObservation {
+  kind: "repository-link";
+  value: string;
+  location: { file: string; field: string };
+}
+
+export interface FileHashObservation {
+  kind: "file-hash";
+  sha256: string;
+  size: number;
+  location: { file: string };
+}
+
+type IocLocation =
+  | { file: string; line: number; column: number }
+  | { file: string; byteOffset: number };
+
+/** Text candidates are syntactic matches, independent of any intelligence list. */
+export type IocObservation =
+  | FileHashObservation
+  | {
+      kind: "domain-candidate" | "ip-candidate";
+      value: string;
+      /** Repetitions on one line share the position of the first match. */
+      count: number;
+      location: IocLocation;
+    }
+  | { kind: "github-account"; value: string; matched: string; location: IocLocation }
+  | {
+      kind: "wallet-candidate";
+      value: string;
+      currency: string;
+      /** Inside a long Base64 run, a certificate body or an npm lockfile integrity digest. */
+      encoded: boolean;
+      location: { file: string; line: number; column: number };
+    };
+
+/** Character offset is zero-based in UTF-16. Lines and columns start at one. */
+export interface UnicodeMatch {
+  index: number;
+  line: number;
+  column: number;
+  matched: string;
+  context: string;
+}
+
+export interface UnicodeSummary {
+  count: number;
+  /** First five candidate code points and context of the first match. */
+  codePoints: string[];
+  snippet: string;
+  location: { file: string; line: number; column: number };
+}
+
+export interface UnicodeObservation extends UnicodeSummary {
+  kind: "unicode";
+  pattern:
+    | "zero-width"
+    | "variation-selector"
+    | "bidi"
+    | "ascii-escape"
+    | "homoglyph"
+    | "invisible";
+  /** All non-exempt variation selectors or bidi controls of this pattern in this file. */
+  occurrences?: UnicodeMatch[];
+}
+
+export interface EntropyObservation {
+  kind: "entropy";
+  regions: number;
+  first: number;
+  peak: number;
+  location: { file: string; line: number };
+}
+
+type FeatureObservation =
+  | ManifestObservation
+  | ImportObservation
+  | IocObservation
+  | UnicodeObservation
+  | EntropyObservation
+  | SourceObservation
+  | DependencyObservation
+  | ExecutionObservation
+  | UrlObservation
+  | TelemetryFieldObservation
+  | RepositoryObservation;
+
+export type FeatureKind = FeatureObservation["kind"];
+export type ObservationLimits = Partial<Record<FeatureKind, number>>;
+
+/** Once per file and kind, when the first additional observation is omitted. */
+export interface LimitExceededObservation {
+  kind: "limit-exceeded";
+  observationKind: FeatureKind;
+  limit: number;
+  location: { file: string };
+}
+
+export type Observation = FeatureObservation | LimitExceededObservation;
+export type ObservationKind = Observation["kind"];
+
+/** Validated declarations from the root package.json, independent of check selection. */
+export const MANIFEST_FIELDS = [
+  "main",
+  "browser",
+  "activationEvents",
+  "extensionDependencies",
+  "dependencies",
+  "devDependencies",
+  "scripts",
+] as const;
+export type ManifestDeclarations = Pick<VsixManifest, (typeof MANIFEST_FIELDS)[number]>;
 
 export interface Finding {
   readonly id: string;
@@ -130,12 +335,11 @@ export interface Finding {
 export interface CheckResult {
   findings: Finding[];
   warnings: string[];
-  observations?: Observation[];
 }
 
 export interface CheckSummary {
   readonly name: string;
-  readonly enabled: boolean;
+  readonly status: "completed" | "incomplete" | "skipped";
   readonly description: string;
   readonly filesExamined?: number;
   readonly rulesApplied?: number;
@@ -150,8 +354,10 @@ export interface ScanResult {
     readonly publisher?: string;
   };
   readonly findings: Finding[];
+  readonly manifest: ManifestDeclarations;
   /** Source facts retained independently of threat intelligence and severity filtering. */
   readonly observations: Observation[];
+  /** One entry per module in MODULE_NAMES order, describing this detection run. */
   readonly inventory: CheckSummary[];
   metadata: {
     scannedAt: string;
@@ -168,7 +374,9 @@ export interface ScanResult {
 export interface CoverageMetadata {
   degraded: boolean;
   warnings: string[];
+  completedModules: ModuleName[];
   incompleteModules: ModuleName[];
+  skippedModules: ModuleName[];
 }
 
 export interface ArchiveWarning {
@@ -187,6 +395,7 @@ export interface ArtifactEntry {
   size: number;
   compressedSize?: number;
   uncompressedSize?: number;
+  /** SHA-256 of the original bytes, cached on first feature extraction. */
   sha256?: string;
   skipped: boolean;
   skipReason?: string;
@@ -261,17 +470,23 @@ export interface TelemetryServiceInfo {
   domains: string[];
 }
 
-export interface ZooData {
+export interface PackageIntel {
   blocklist: BlocklistEntry[];
+  maliciousNpmPackages: Set<string>;
+  maliciousNpmVersions: Map<string, MaliciousNpmVersionAdvisory[]>;
+}
+
+export interface IocData {
   hashes: Set<string>;
   domains: Set<string>;
   ips: Set<string>;
-  maliciousNpmPackages: Set<string>;
-  maliciousNpmVersions: Map<string, MaliciousNpmVersionAdvisory[]>;
   wallets: Set<string>;
   blockchainAllowlist: Set<string>;
-  telemetryServices: Map<string, TelemetryServiceInfo>;
   githubC2Accounts: Set<string>;
+}
+
+export interface ZooData extends PackageIntel, IocData {
+  telemetryServices: Map<string, TelemetryServiceInfo>;
 }
 
 export interface BatchScanResult {

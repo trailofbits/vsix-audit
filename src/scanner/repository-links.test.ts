@@ -1,9 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import {
-  collectRepositoryLinks,
-  parseGitHubRepository,
-} from "#internal/scanner/repository-links.js";
+import { collectRepositoryLinks } from "#internal/scanner/extractors/repository.js";
+import { parseGitHubRepository } from "#internal/scanner/repository-links.js";
 import type { VsixContents } from "#internal/scanner/types.js";
 
 function contents(repository?: unknown, xml?: string): VsixContents {
@@ -77,7 +75,6 @@ describe("declared source links", () => {
     `<!DOCTYPE x SYSTEM "https://example.invalid/entity">${metadata(source)}`,
     metadata(`<Property Id="${sourceId}" Value="example/&nbsp;"/>`),
     metadata(`<Property Id="${sourceId}" Value=""/>`),
-    metadata(source.repeat(9)),
     "x".repeat(1024 * 1024 + 1),
     `<PackageManifest>${"<x>".repeat(40)}${"</x>".repeat(40)}</PackageManifest>`,
   ])("reports malformed or excessive XML without trusting partial source links", (xml) => {

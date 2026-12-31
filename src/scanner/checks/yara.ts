@@ -94,7 +94,7 @@ export async function listYaraRules(rulesDir: string): Promise<string[]> {
   return entries.filter((name) => /\.yara?$/.test(name));
 }
 
-function addFailure(result: CheckResult, id: string, message: string): void {
+function addFailure(result: CheckResult, id: string, message: string, file?: string): void {
   result.warnings.push(message);
   result.findings.push({
     id,
@@ -102,6 +102,7 @@ function addFailure(result: CheckResult, id: string, message: string): void {
     description: message,
     severity: "low",
     category: "yara",
+    ...(file === undefined ? {} : { location: { file } }),
   });
 }
 
@@ -220,7 +221,7 @@ function readRecord(
   tempDir: string,
   rulesDir: string,
   result: CheckResult,
-  contents: VsixContents,
+  contents: Pick<VsixContents, "files">,
 ): void {
   try {
     const record = parseRecord(value, tempDir);
@@ -248,7 +249,7 @@ function readRecord(
 }
 
 async function writeScanFiles(
-  contents: VsixContents,
+  contents: Pick<VsixContents, "files">,
   directory: string,
   result: CheckResult,
 ): Promise<void> {
@@ -262,6 +263,7 @@ async function writeScanFiles(
         `YARA-X skipped ${JSON.stringify(filename)}: ` +
           "the bundled script rules do not analyze this compiled format. Inspect it with " +
           "tools for its executable format.",
+        filename,
       );
       continue;
     }
@@ -274,6 +276,7 @@ async function writeScanFiles(
         "YARA_SKIPPED_FILE",
         `YARA-X skipped ${JSON.stringify(filename)}: ` +
           "unsafe path or file exceeds 10 MiB. Inspect the file manually.",
+        filename,
       );
       continue;
     }
@@ -298,7 +301,10 @@ async function removeScanDirectory(directory: string, result: CheckResult): Prom
 }
 
 /** Scan eligible files using YARA-X structured output, retaining partial matches and failures. */
-export async function checkYara(contents: VsixContents, rulesDir?: string): Promise<CheckResult> {
+export async function scanYara(
+  contents: Pick<VsixContents, "files">,
+  rulesDir?: string,
+): Promise<CheckResult> {
   const result: CheckResult = { findings: [], warnings: [] };
   const targetRulesDir = rulesDir ?? join(getZooRoot(), "signatures", "yara");
   if (!(await isYaraAvailable())) {

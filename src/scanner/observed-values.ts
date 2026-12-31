@@ -1,12 +1,13 @@
 import type { Node } from "oxc-parser";
 import { propertyName } from "#internal/scanner/source-bindings.js";
 import type { ObservedValue } from "#internal/scanner/types.js";
+import { sliceSnippet } from "#internal/scanner/utils.js";
 
 /** Read bounded literal arguments, preserving unresolved expressions without evaluating them. */
 export function observedValue(node: Node, source: string, depth = 0): ObservedValue {
   const unresolved: ObservedValue = {
     kind: "unresolved",
-    expression: source.slice(node.start, node.end).slice(0, 200),
+    expression: sliceSnippet(source, node.start, Math.min(node.end, node.start + 200)),
   };
   if (depth >= 8) return unresolved;
   const literal = literalValue(node);

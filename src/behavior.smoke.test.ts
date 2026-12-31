@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { toSarif } from "#internal/formatters.js";
+import { MODULE_NAMES } from "#internal/scanner/types.js";
 import type { BatchScanResult, Observation, ScanResult } from "#internal/scanner/types.js";
 import { runCli } from "#internal/test-support/cli.js";
 import { createTestZip } from "#internal/test-support/zip.js";
@@ -69,17 +70,66 @@ afterEach(async () => {
 });
 
 function assertObservations(observations: Observation[]): void {
-  expect(
-    observations.map(({ kind, api, arguments: args }) => ({ kind, api, arguments: args })),
-  ).toEqual(EXPECTED);
-  for (const item of observations) {
+  const calls = observations.filter((item) => "api" in item);
+  const hashes = observations.filter((item) => item.kind === "file-hash");
+  expect(hashes.map((item) => item.location.file)).toEqual(["main.js", "package.json"]);
+  expect(calls.length + hashes.length).toBe(observations.length);
+  expect(calls.map(({ kind, api, arguments: args }) => ({ kind, api, arguments: args }))).toEqual(
+    EXPECTED,
+  );
+  for (const item of calls) {
     expect(item.snippet).toBe(source.slice(item.location.start, item.location.end));
     expect(item.location.file).toBe("main.js");
   }
-  expect(observations[2]?.location).toMatchObject({ line: 5, column: 3, endLine: 5 });
+  expect(calls[2]?.location).toMatchObject({ line: 5, column: 3, endLine: 5 });
 }
 
 describe("behavior reports from the built CLI", () => {
+  it("reports repeated observation limits in strict JSON, SARIF and text output", async () => {
+    await writeFile(join(directory, "main.js"), 'fetch("https://example.test/");'.repeat(3));
+    const args = [
+      "scan",
+      directory,
+      "--module",
+      "ast,telemetry",
+      "--strict",
+      "--severity",
+      "critical",
+      "--observation-limit",
+      "network-request=1",
+      "--observation-limit",
+      "url-reference=2",
+    ];
+    const json = await runCli([...args, "--output=json"]);
+    expect(json.status).toBe(2);
+    const report = JSON.parse(json.stdout) as ScanResult;
+    expect(report.findings).toEqual([]);
+    expect(report.metadata.coverage.incompleteModules).toEqual(["ast", "telemetry"]);
+    expect(report.observations.filter((item) => item.kind === "network-request")).toHaveLength(1);
+    expect(report.observations.filter((item) => item.kind === "url-reference")).toHaveLength(2);
+    expect(report.observations.filter((item) => item.kind === "limit-exceeded")).toMatchObject([
+      { observationKind: "network-request", limit: 1, location: { file: "main.js" } },
+      { observationKind: "url-reference", limit: 2, location: { file: "main.js" } },
+    ]);
+    const sarif = await runCli([...args, "--output=sarif"]);
+    expect(sarif.status).toBe(2);
+    const run = (JSON.parse(sarif.stdout) as ReturnType<typeof toSarif>).runs[0];
+    expect(run?.properties?.observations).toEqual(report.observations);
+    expect(run?.invocations?.[0]?.executionSuccessful).toBe(false);
+    const text = await runCli(args);
+    expect(text.stdout).toContain("Observation limit exceeded for network-request");
+    expect(text.stdout).toContain("limit-exceeded");
+  });
+
+  it.each(["network-request=-1", "network-request=0", "bogus=1"])(
+    "rejects an invalid --observation-limit %s",
+    async (value) => {
+      const result = await runCli(["scan", directory, "--observation-limit", value]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toMatch(/positive|observation kind/i);
+    },
+  );
+
   it.each(["directory", "independent archive", "test-built archive"])(
     "retains facts from a %s with no findings",
     async (representation) => {
@@ -108,11 +158,51 @@ describe("behavior reports from the built CLI", () => {
       expect(report.metadata.coverage).toEqual({
         degraded: false,
         warnings: [],
+        completedModules: ["ast"],
         incompleteModules: [],
+        skippedModules: MODULE_NAMES.filter((name) => name !== "ast"),
       });
       assertObservations(report.observations);
     },
   );
+
+  it("keeps declarations and non-AST evidence in JSON and SARIF without creating alerts", async () => {
+    const args = [
+      "scan",
+      directory,
+      "--module",
+      "manifest,execution,ast,ioc,telemetry",
+      "--severity",
+      "critical",
+      "--no-threat-intel",
+      "--output",
+    ];
+    const json = await runCli([...args, "json"]);
+    const sarif = await runCli([...args, "sarif"]);
+    expect(json.status).toBe(0);
+    expect(sarif.status).toBe(0);
+    const report = JSON.parse(json.stdout) as ScanResult;
+    const run = (JSON.parse(sarif.stdout) as ReturnType<typeof toSarif>).runs[0];
+    expect(report.manifest).toMatchObject({
+      main: "main.js",
+      activationEvents: ["onCommand:review.run"],
+    });
+    expect(report.observations.map((item) => item.kind)).toEqual(
+      expect.arrayContaining([
+        "node-entry-point",
+        "import-reference",
+        "execution-reference",
+        "process-execution",
+        "url-reference",
+        "network-request",
+        "file-hash",
+        "domain-candidate",
+      ]),
+    );
+    expect(run?.properties?.manifest).toEqual(report.manifest);
+    expect(run?.properties?.observations).toEqual(report.observations);
+    expect(run?.results).toEqual([]);
+  });
 
   it("keeps the independently produced archive pinned", async () => {
     const bytes = await readFile(join(FIXTURE, "fixture.vsix"));

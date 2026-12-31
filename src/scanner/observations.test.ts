@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
-import { checkAST } from "#internal/scanner/checks/ast.js";
+import { checkAST } from "#internal/test-support/ast.js";
+import { extractAST } from "#internal/scanner/extractors/ast.js";
 import { scanExtension } from "#internal/scanner/index.js";
 import { makeContents } from "#internal/test-support/fixtures.js";
 
@@ -105,7 +106,7 @@ describe("source observation contract", () => {
     'function work() {fetch("example"); {var fetch = local;}}',
   ])("does not turn unrelated references or shadowed names into API calls: %s", (source) => {
     const result = checkAST(makeContents({ "main.js": source }));
-    expect(result.observations?.filter((item) => item.evidence === "call")).toEqual([]);
+    expect(result.observations.filter((item) => item.evidence === "call")).toEqual([]);
     expect(result.findings).toEqual([]);
   });
 
@@ -133,7 +134,7 @@ describe("source observation contract", () => {
     ['import axios from "axios"; axios.post(url);', "network-request", "axios.post"],
     ["new WebSocket(url);", "network-client", "global.WebSocket"],
   ])("resolves common module and scope variants: %s", (source, kind, api) => {
-    const calls = checkAST(makeContents({ "main.js": source })).observations?.filter(
+    const calls = checkAST(makeContents({ "main.js": source })).observations.filter(
       (item) => item.kind === kind,
     );
     expect(calls).toMatchObject([{ kind, api, evidence: "call" }]);
@@ -160,15 +161,34 @@ describe("source observation contract", () => {
     expect(existsSync(sentinel)).toBe(false);
   });
 
+  it("restores the outer file's visitor after a nested extraction fails", () => {
+    const outer = makeContents({ "outer.js": "fetch(url); eval(code);" });
+    const inner = makeContents({ "inner.js": "eval(other);" });
+    let failure: string | undefined;
+    const result = extractAST(outer, (kind) => {
+      if (kind === "network-request") {
+        const interrupted = extractAST(inner, () => {
+          throw new Error("stop");
+        });
+        failure = interrupted.scripts[0]?.failure;
+      }
+      return true;
+    });
+    expect(failure).toBe("stop");
+    expect(result.warnings).toEqual([]);
+    expect(result.observations.map((item) => item.snippet)).toEqual(["fetch(url)", "eval(code)"]);
+    expect(result.scripts[0]?.expressions).toMatchObject([{ api: "global.eval", column: 13 }]);
+  });
+
   it("preserves both operations on one line and their exact source spans", () => {
     const source = 'const emoji = "😀"; eval(first); eval(second);';
     const result = checkAST(makeContents({ "min.js": source }));
     expect(result.observations).toHaveLength(2);
     expect(result.findings.filter((finding) => finding.id === "AST_EVAL_DYNAMIC")).toHaveLength(2);
     expect(
-      result.observations?.map((item) => source.slice(item.location.start, item.location.end)),
+      result.observations.map((item) => source.slice(item.location.start, item.location.end)),
     ).toEqual(["eval(first)", "eval(second)"]);
-    expect(result.observations?.map((item) => item.location.column)).toEqual([
+    expect(result.observations.map((item) => item.location.column)).toEqual([
       source.indexOf("eval(first)") + 1,
       source.indexOf("eval(second)") + 1,
     ]);
@@ -220,7 +240,7 @@ describe("source observation contract", () => {
       intel: "none",
       modules: ["ast"],
     });
-    expect(baseline.observations).toHaveLength(2);
+    expect(baseline.observations.filter((item) => "api" in item)).toHaveLength(2);
     expect(filtered.observations).toEqual(baseline.observations);
     expect(baseline.findings).toHaveLength(1);
     expect(filtered.findings).toEqual([]);
@@ -240,9 +260,13 @@ describe("source observation contract", () => {
       output: "json",
       severity: "critical",
       modules: ["ast"],
+      observationLimits: { "network-request": count },
     });
-    expect(result.observations).toHaveLength(count);
-    expect(result.observations.at(-1)?.location.start).toBe((count - 1) * call.length);
+    const calls = result.observations.filter((item) => item.kind === "network-request");
+    expect(calls).toHaveLength(count);
+    expect(calls.at(-1)?.location).toMatchObject({
+      start: (count - 1) * call.length,
+    });
     expect(result.metadata.coverage.degraded).toBe(false);
   });
 });

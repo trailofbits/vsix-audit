@@ -2,6 +2,10 @@ import {
   makeContents as extensionContents,
   makeZooData as emptyZooData,
 } from "#internal/test-support/fixtures.js";
+import { checkExecutionPatterns } from "#internal/scanner/checks/execution.js";
+import { extractFeatures } from "#internal/scanner/extract.js";
+import { extractDependencies } from "#internal/scanner/extractors/dependencies.js";
+import { extractManifest } from "#internal/scanner/extractors/manifest.js";
 import { describe, expect, it } from "vitest";
 import type {
   BlocklistEntry,
@@ -17,7 +21,6 @@ import {
   checkMaliciousPackages,
   checkMaliciousPackageVersions,
   checkDependencyHeuristics,
-  checkExecutionPatterns,
   checkManifest,
   checkPackageIntel,
   checkThemeAbuse,
@@ -103,84 +106,42 @@ describe("checkBlocklist", () => {
   ];
 
   it("matches exact extension ID", () => {
-    const manifest: VsixManifest = {
-      name: "extension",
-      publisher: "malicious",
-      version: "1.0.0",
-    };
-
-    const findings = checkBlocklist(manifest, blocklist);
+    const findings = checkBlocklist("malicious.extension", blocklist);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.id).toBe("BLOCKLIST_MATCH");
     expect(findings[0]?.severity).toBe("critical");
   });
 
   it("matches wildcard publisher pattern", () => {
-    const manifest: VsixManifest = {
-      name: "some-extension",
-      publisher: "badpublisher",
-      version: "1.0.0",
-    };
-
-    const findings = checkBlocklist(manifest, blocklist);
+    const findings = checkBlocklist("badpublisher.some-extension", blocklist);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.metadata?.["blocklistEntry"]).toBe("badpublisher.*");
   });
 
   it("matches publisher with special characters in pattern", () => {
-    const manifest: VsixManifest = {
-      name: "pythonformat",
-      publisher: "498-00",
-      version: "1.0.0",
-    };
-
-    const findings = checkBlocklist(manifest, blocklist);
+    const findings = checkBlocklist("498-00.pythonformat", blocklist);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.metadata?.["blocklistEntry"]).toBe("498-00.*");
   });
 
   it("does not match clean extension", () => {
-    const manifest: VsixManifest = {
-      name: "clean-extension",
-      publisher: "trusted-publisher",
-      version: "1.0.0",
-    };
-
-    const findings = checkBlocklist(manifest, blocklist);
+    const findings = checkBlocklist("trusted-publisher.clean-extension", blocklist);
     expect(findings).toHaveLength(0);
   });
 
   it("does not match partial ID without wildcard", () => {
-    const manifest: VsixManifest = {
-      name: "extension-extra",
-      publisher: "malicious",
-      version: "1.0.0",
-    };
-
-    const findings = checkBlocklist(manifest, blocklist);
+    const findings = checkBlocklist("malicious.extension-extra", blocklist);
     expect(findings).toHaveLength(0);
   });
 
   it("matches case-insensitively for exact IDs", () => {
-    const manifest: VsixManifest = {
-      name: "Extension",
-      publisher: "Malicious",
-      version: "1.0.0",
-    };
-
-    const findings = checkBlocklist(manifest, blocklist);
+    const findings = checkBlocklist("Malicious.Extension", blocklist);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.id).toBe("BLOCKLIST_MATCH");
   });
 
   it("matches case-insensitively for wildcard patterns", () => {
-    const manifest: VsixManifest = {
-      name: "some-extension",
-      publisher: "BadPublisher",
-      version: "1.0.0",
-    };
-
-    const findings = checkBlocklist(manifest, blocklist);
+    const findings = checkBlocklist("BadPublisher.some-extension", blocklist);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.metadata?.["blocklistEntry"]).toBe("badpublisher.*");
   });
@@ -239,7 +200,7 @@ describe("checkThemeAbuse", () => {
       },
     };
 
-    const findings = checkThemeAbuse(manifest);
+    const findings = checkThemeAbuse(extractManifest(manifest));
     expect(findings.some((f) => f.id === "THEME_WITH_CODE")).toBe(true);
     expect(findings[0]?.severity).toBe("high");
   });
@@ -255,7 +216,7 @@ describe("checkThemeAbuse", () => {
       },
     };
 
-    const findings = checkThemeAbuse(manifest);
+    const findings = checkThemeAbuse(extractManifest(manifest));
     expect(findings.some((f) => f.id === "THEME_WITH_CODE")).toBe(true);
   });
 
@@ -269,7 +230,7 @@ describe("checkThemeAbuse", () => {
       },
     };
 
-    const findings = checkThemeAbuse(manifest);
+    const findings = checkThemeAbuse(extractManifest(manifest));
     expect(findings).toHaveLength(0);
   });
 
@@ -284,7 +245,7 @@ describe("checkThemeAbuse", () => {
       },
     };
 
-    const findings = checkThemeAbuse(manifest);
+    const findings = checkThemeAbuse(extractManifest(manifest));
     expect(findings).toHaveLength(0);
   });
 });
@@ -296,27 +257,27 @@ describe("checkMaliciousPackages", () => {
     const packageJson = {
       dependencies: {
         express: "^4.0.0",
-        "event-stream": "^3.3.4",
+        "flatmap-stream": "*",
       },
     };
 
-    const findings = checkMaliciousPackages(packageJson, new Set(["event-stream"]));
+    const findings = checkMaliciousPackages(packageJson, new Set(["flatmap-stream"]));
 
     expect(findings).toHaveLength(1);
     expect(findings.some((f) => f.id === "MALICIOUS_NPM_PACKAGE")).toBe(true);
     expect(findings.some((f) => f.severity === "critical")).toBe(true);
-    expect(findings.some((f) => f.metadata?.["package"] === "event-stream")).toBe(true);
+    expect(findings.some((f) => f.metadata?.["package"] === "flatmap-stream")).toBe(true);
   });
 
   it("ignores malicious packages in devDependencies (not bundled in .vsix)", () => {
     const packageJson = {
       devDependencies: {
         jest: "^29.0.0",
-        "ua-parser-js": "^0.7.0",
+        "flatmap-stream": "*",
       },
     };
 
-    const findings = checkMaliciousPackages(packageJson, new Set(["ua-parser-js"]));
+    const findings = checkMaliciousPackages(packageJson, new Set(["flatmap-stream"]));
 
     // devDependencies are not checked because they're not bundled in .vsix files
     expect(findings).toHaveLength(0);
@@ -325,11 +286,11 @@ describe("checkMaliciousPackages", () => {
   it("is case-insensitive", () => {
     const packageJson = {
       dependencies: {
-        "Event-Stream": "^3.3.4",
+        "Flatmap-Stream": "*",
       },
     };
 
-    const findings = checkMaliciousPackages(packageJson, new Set(["event-stream"]));
+    const findings = checkMaliciousPackages(packageJson, new Set(["flatmap-stream"]));
 
     expect(findings).toHaveLength(1);
   });
@@ -342,13 +303,29 @@ describe("checkMaliciousPackages", () => {
       },
     };
 
-    const findings = checkMaliciousPackages(packageJson, new Set(["event-stream"]));
+    const findings = checkMaliciousPackages(packageJson, new Set(["flatmap-stream"]));
 
     expect(findings).toHaveLength(0);
   });
 });
 
 describe("checkMaliciousPackageVersions", () => {
+  it("gives version advisories precedence over a conflicting package list", () => {
+    const intel = makeZooData(["lib"], [makeVersionAdvisory("lib", ["1.0.0"])]);
+    const pkg = makeContents(
+      { dependencies: { lib: "*" } },
+      {},
+      {
+        "main.js": 'require("lib");',
+        "node_modules/lib/package.json": '{"name":"lib","version":"1.0.1"}',
+      },
+    );
+    const features = extractFeatures(pkg, { modules: ["intel"] });
+    const imports = features.observations.filter((o) => o.kind === "import-reference");
+    expect(checkPackageIntel(features, [], intel, imports)).toEqual([]);
+    expect(intel.maliciousNpmPackages.has("lib")).toBe(true);
+  });
+
   it("detects exact malicious versions from package-lock v3 packages", () => {
     const contents = makeContents(
       { name: "test" },
@@ -365,7 +342,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("debug", ["4.4.2"])]),
     );
 
@@ -394,7 +371,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("debug", ["4.4.2"])]),
     );
 
@@ -416,7 +393,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("@nx/devkit", ["20.9.0", "21.5.0"])]),
     );
 
@@ -440,7 +417,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("chalk", ["5.6.1"])]),
     );
 
@@ -464,7 +441,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("debug", ["4.4.2"])]),
     );
 
@@ -488,7 +465,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([
         makeVersionAdvisory("debug", ["4.4.2"]),
         makeVersionAdvisory("chalk", ["5.6.1"]),
@@ -517,7 +494,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("debug", ["4.4.2"])]),
     );
 
@@ -546,7 +523,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("debug", ["4.4.2"])]),
     );
 
@@ -575,7 +552,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("debug", ["4.4.2"])]),
     );
 
@@ -592,7 +569,7 @@ describe("checkMaliciousPackageVersions", () => {
     );
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("debug", ["4.4.2"])]),
     );
 
@@ -622,7 +599,7 @@ describe("checkMaliciousPackageVersions", () => {
     };
 
     const findings = checkMaliciousPackageVersions(
-      contents,
+      extractDependencies(contents),
       makeAdvisoryMap([makeVersionAdvisory("debug", ["4.4.2"])]),
     );
 
@@ -662,7 +639,7 @@ describe("checkTyposquattingPackages", () => {
   it("detects typosquats by edit distance", () => {
     const packageJson = {
       dependencies: {
-        expres: "^4.0.0", // 1 char different from express
+        expresz: "^4.0.0", // Not in the explicit typo list
       },
     };
 
@@ -671,6 +648,7 @@ describe("checkTyposquattingPackages", () => {
     expect(findings).toHaveLength(1);
     expect(findings.some((f) => f.metadata?.["similar_to"] === "express")).toBe(true);
     const finding = findings.find((f) => f.id === "TYPOSQUAT_PACKAGE");
+    expect(finding?.severity).toBe("medium");
     const distance = finding?.metadata?.["edit_distance"];
     expect(typeof distance === "number" && distance <= 2).toBe(true);
   });
@@ -778,6 +756,17 @@ describe("checkTyposquattingPackages", () => {
 });
 
 describe("checkLifecycleScripts", () => {
+  it("clips lifecycle previews at whole characters and checks the full script", () => {
+    const prefix = "echo ".padEnd(199, "x");
+    const findings = checkLifecycleScripts({
+      scripts: { preinstall: prefix + "😀", postinstall: prefix + "😀 keychain" },
+    });
+    expect(findings).toMatchObject([
+      { id: "LIFECYCLE_SCRIPT", metadata: { content: prefix } },
+      { id: "MALICIOUS_LIFECYCLE_SCRIPT", metadata: { content: prefix } },
+    ]);
+  });
+
   it("detects postinstall script", () => {
     const packageJson = {
       scripts: {
@@ -879,7 +868,8 @@ describe("package modules", () => {
       },
     );
 
-    const findings = checkManifest(contents);
+    const features = extractFeatures(contents, { modules: ["manifest"] });
+    const findings = checkManifest(features.manifest, features.observations);
     expect(findings.some((f) => f.id === "ACTIVATION_WILDCARD")).toBe(true);
     expect(findings.some((f) => f.id === "THEME_WITH_CODE")).toBe(true);
   });
@@ -889,7 +879,7 @@ describe("package modules", () => {
       {
         name: "evil-extension",
         dependencies: {
-          "event-stream": "^3.3.4", // Known malicious
+          "flatmap-stream": "*", // Known malicious
           lodahs: "^4.0.0", // Typosquat
         },
         scripts: {
@@ -907,9 +897,10 @@ describe("package modules", () => {
       },
     );
 
-    const zooData = makeZooData(["event-stream"], [makeVersionAdvisory("debug", ["4.4.2"])]);
-    const intel = checkPackageIntel(contents, zooData);
-    const heuristics = checkDependencyHeuristics(contents);
+    const zooData = makeZooData(["flatmap-stream"], [makeVersionAdvisory("debug", ["4.4.2"])]);
+    const features = extractFeatures(contents, { modules: ["intel", "deps"] });
+    const intel = checkPackageIntel(features, [], zooData);
+    const heuristics = checkDependencyHeuristics(features.manifest);
     expect(intel.some((f) => f.id === "MALICIOUS_NPM_PACKAGE")).toBe(true);
     expect(intel.some((f) => f.id === "MALICIOUS_NPM_PACKAGE_VERSION")).toBe(true);
     expect(heuristics.some((f) => f.id === "TYPOSQUAT_PACKAGE")).toBe(true);
@@ -935,7 +926,8 @@ describe("package modules", () => {
       },
     );
 
-    const findings = checkExecutionPatterns(contents);
+    const input = extractFeatures(contents, { modules: ["execution"] });
+    const findings = checkExecutionPatterns(input.manifest, input.observations);
     const finding = findings.find((f) => f.id === "BACKGROUND_TASK_EXECUTION");
 
     expect(finding).toBeDefined();
@@ -962,7 +954,8 @@ describe("package modules", () => {
       },
     );
 
-    const findings = checkExecutionPatterns(contents);
+    const input = extractFeatures(contents, { modules: ["execution"] });
+    const findings = checkExecutionPatterns(input.manifest, input.observations);
     const finding = findings.find((f) => f.id === "GITHUB_SHA_EXECUTION");
 
     expect(finding).toBeDefined();
@@ -979,17 +972,20 @@ describe("package modules", () => {
       {
         "main.js": `
           const childProcess = require("node:child_process");
-          childProcess.exec("echo hi");
+          if (process.platform === "win32") childProcess.exec("echo hi");
         `,
       },
     );
 
-    const findings = checkExecutionPatterns(contents);
+    const input = extractFeatures(contents, { modules: ["execution"] });
+    const findings = checkExecutionPatterns(input.manifest, input.observations);
     const startupFinding = findings.find((f) => f.id === "STARTUP_EXECUTION_CHAIN");
 
     expect(startupFinding).toBeDefined();
     expect(startupFinding?.severity).toBe("high");
     expect(startupFinding?.metadata?.["executionKind"]).toBe("process");
+    expect(startupFinding?.location).toMatchObject({ file: "main.js", line: 3 });
+    expect(startupFinding?.description).toContain("platform or runtime conditions");
   });
 
   it("returns empty array for clean extension", () => {
@@ -1006,7 +1002,8 @@ describe("package modules", () => {
     });
 
     const zooData = makeZooData();
-    const findings = checkPackageIntel(contents, zooData);
+    const features = extractFeatures(contents, { modules: ["intel"] });
+    const findings = checkPackageIntel(features, [], zooData);
 
     expect(findings).toHaveLength(0);
   });

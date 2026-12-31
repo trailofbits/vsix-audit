@@ -4,7 +4,7 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkYara, isYaraAvailable, listYaraRules } from "#internal/scanner/checks/yara.js";
+import { scanYara, isYaraAvailable, listYaraRules } from "#internal/scanner/checks/yara.js";
 import { scanExtension } from "#internal/scanner/index.js";
 import { extractCapabilities } from "#internal/scanner/capabilities.js";
 
@@ -28,7 +28,7 @@ describe("listYaraRules", () => {
   });
 });
 
-describe("checkYara", () => {
+describe("scanYara", () => {
   it.skipIf(!yaraAvailable)("keeps unrelated whole-file references advisory", async () => {
     const contents = makeContents({
       "vendor/reference.js": JSON.stringify([
@@ -48,7 +48,7 @@ describe("checkYara", () => {
         "readFileSync",
       ]),
     });
-    const result = await checkYara(contents);
+    const result = await scanYara(contents);
     expect(result.warnings).toEqual([]);
     for (const rule of [
       "SUSP_JS_Eval_Base64_Jan25",
@@ -131,7 +131,7 @@ describe("checkYara", () => {
           "condition: $a }",
         ].join("\n"),
       );
-      const result = await checkYara(
+      const result = await scanYara(
         makeContents({ "space and\nnewline.js": "review-sentinel" }),
         rules,
       );
@@ -155,10 +155,10 @@ describe("checkYara", () => {
     const rules = await mkdtemp(join(tmpdir(), "vsix-broken-rules-"));
     try {
       expect(
-        (await checkYara(makeContents({ "main.js": "hello" }), rules)).warnings.length,
+        (await scanYara(makeContents({ "main.js": "hello" }), rules)).warnings.length,
       ).toBeGreaterThan(0);
       await writeFile(join(rules, "broken.yar"), "rule BROKEN { condition: ??? }");
-      const result = await checkYara(makeContents({ "main.js": "hello" }), rules);
+      const result = await scanYara(makeContents({ "main.js": "hello" }), rules);
       expect(result.warnings.length).toBeGreaterThan(0);
       expect(result.findings).toContainEqual(expect.objectContaining({ id: "YARA_SCAN_ERROR" }));
     } finally {
@@ -167,7 +167,7 @@ describe("checkYara", () => {
   });
   it.skipIf(yaraAvailable)("explains how to install missing YARA", async () => {
     const contents = makeContents({ "test.js": "console.log('test');" });
-    expect((await checkYara(contents)).findings).toMatchObject([
+    expect((await scanYara(contents)).findings).toMatchObject([
       {
         id: "YARA_NOT_INSTALLED",
         severity: "low",
@@ -183,7 +183,7 @@ describe("checkYara", () => {
         "package.json": JSON.stringify({ name: "test", version: "1.0.0" }),
       });
 
-      const { findings } = await checkYara(contents);
+      const { findings } = await scanYara(contents);
 
       // Should not match any YARA rules for clean code
       const yaraMatches = findings.filter(
@@ -196,7 +196,7 @@ describe("checkYara", () => {
   it.skipIf(!yaraAvailable)("handles empty extension gracefully", async () => {
     const contents = makeContents({});
 
-    const { findings } = await checkYara(contents);
+    const { findings } = await scanYara(contents);
 
     expect(findings).toEqual([]);
   });
@@ -215,7 +215,7 @@ describe("checkYara", () => {
       "extension.js": maliciousContent,
     });
 
-    const { findings } = await checkYara(contents);
+    const { findings } = await scanYara(contents);
 
     const psFindings = findings.filter((f) => f.id === "YARA_SUSP_PS_Hidden_Window_Jan25");
     expect(psFindings).toHaveLength(1);
@@ -235,7 +235,7 @@ describe("checkYara", () => {
       "activate.js": maliciousContent,
     });
 
-    const { findings } = await checkYara(contents);
+    const { findings } = await scanYara(contents);
 
     const loaderFindings = findings.filter((f) => f.id === "YARA_LOADER_PS_Download_Execute_Jan25");
     expect(loaderFindings).toHaveLength(1);
@@ -273,7 +273,7 @@ describe("checkYara", () => {
           "dist/bundle.js": "WebAssembly.instantiateStreaming(fetch(url));",
         });
 
-        const { findings } = await checkYara(contents, rulesDir);
+        const { findings } = await scanYara(contents, rulesDir);
         const wasmFindings = findings.filter(
           (f) => f.id === "YARA_SUSP_JS_WebAssembly_Remote_Jan25",
         );
