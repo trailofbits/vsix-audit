@@ -1,3 +1,4 @@
+import { extractHashes } from "#internal/scanner/extractors/hashes.js";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -185,7 +186,7 @@ describe("pinned malicious specimens", () => {
       loadExtension(join(SAMPLES_DIR, TEAMPCP_NX_CONSOLE)),
       loadZooData(),
     ]);
-    expect(checkHashes(contents, data.hashes)).toContainEqual(
+    expect(checkHashes(extractHashes(contents), data.hashes)).toContainEqual(
       expect.objectContaining({
         severity: "critical",
         location: { file: "main.js" },
@@ -212,8 +213,7 @@ describe("pinned benign artifacts", () => {
         "dbaeumer.vscode-eslint": ["child_process"],
       };
       const modules = result.observations
-        .filter((item) => item.kind === "module-load")
-        .map((item) => item.arguments[0])
+        .flatMap((item) => (item.kind === "module-load" ? [item.arguments[0]] : []))
         .filter((value) => value?.kind === "literal")
         .map((value) => value.value);
       expect(modules).toEqual(expect.arrayContaining(expectedModules[entry.id] ?? []));

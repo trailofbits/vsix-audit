@@ -95,7 +95,12 @@ function scan(name, status, severity = "low") {
   );
   const result = /** @type {ScanResult} */ (JSON.parse(output));
   assert.equal(result.metadata.coverage.degraded, false);
-  assert.ok(result.inventory.every((check) => check.enabled));
+  assert.deepEqual(
+    result.inventory
+      .filter((check) => check.status !== "completed")
+      .map(({ name, status }) => ({ name, status })),
+    [{ name: "Repository", status: "skipped" }],
+  );
   return result;
 }
 
@@ -134,7 +139,7 @@ try {
   const behavior = scan("behavior", 0, "critical");
   assert.deepEqual(behavior.findings, []);
   assert.deepEqual(
-    behavior.observations.map((item) => item.api),
+    behavior.observations.filter((item) => "api" in item).map((item) => item.api),
     [
       "import",
       "import",
@@ -170,8 +175,9 @@ try {
   );
   assert.equal(installed.summary.scannedFiles, 3);
   assert.equal(
-    installed.results.find((result) => result.extension.id === "test.behavior")?.observations
-      .length,
+    installed.results
+      .find((result) => result.extension.id === "test.behavior")
+      ?.observations.filter((item) => "api" in item).length,
     7,
   );
   assert.deepEqual(installed.errors, []);

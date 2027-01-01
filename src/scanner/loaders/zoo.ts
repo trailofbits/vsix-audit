@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
   BlocklistEntry,
+  IocData,
+  PackageIntel,
   MaliciousNpmVersionAdvisory,
   TelemetryCategory,
   TelemetryServiceInfo,
@@ -215,18 +217,18 @@ function parseMaliciousNpmVersions(content: string): Map<string, MaliciousNpmVer
   return result;
 }
 
-let cachedZooData: { root: string; result: Promise<ZooData> } | undefined;
-
-/** Load required threat intelligence once for each selected dataset root. */
-export function loadZooData(root = getZooRoot()): Promise<ZooData> {
-  if (cachedZooData?.root !== root) {
-    const result: Promise<ZooData> = readZooData(root).catch((error: unknown): never => {
-      if (cachedZooData?.result === result) cachedZooData = undefined;
+/** Share concurrent reads per group and root. Failed reads can be retried. */
+function cachedLoader<T>(read: (root: string) => Promise<T>): (root?: string) => Promise<T> {
+  let cached: { root: string; result: Promise<T> } | undefined;
+  return (root = getZooRoot()) => {
+    if (cached?.root === root) return cached.result;
+    const result = read(root).catch((error: unknown): never => {
+      if (cached?.result === result) cached = undefined;
       throw error instanceof Error ? error : new Error(String(error), { cause: error });
     });
-    cachedZooData = { root, result };
-  }
-  return cachedZooData.result;
+    cached = { root, result };
+    return result;
+  };
 }
 
 async function readDataset(root: string, path: string): Promise<string> {
@@ -241,45 +243,50 @@ async function readDataset(root: string, path: string): Promise<string> {
   }
 }
 
-async function readZooData(zooRoot: string): Promise<ZooData> {
-  const [
-    blocklistContent,
-    hashesContent,
-    domainsContent,
-    ipsContent,
-    npmContent,
-    walletsContent,
-    blockchainContent,
-    telemetryContent,
-    githubC2Content,
-    npmVersionsContent,
-  ] = await Promise.all([
-    readDataset(zooRoot, "blocklist/extensions.json"),
-    readDataset(zooRoot, "iocs/hashes.txt"),
-    readDataset(zooRoot, "iocs/c2-domains.txt"),
-    readDataset(zooRoot, "iocs/c2-ips.txt"),
-    readDataset(zooRoot, "iocs/malicious-npm.txt"),
-    readDataset(zooRoot, "iocs/wallets.txt"),
-    readDataset(zooRoot, "iocs/blockchain-extensions.txt"),
-    readDataset(zooRoot, "telemetry/known-services.txt"),
-    readDataset(zooRoot, "iocs/github-c2.txt"),
-    readDataset(zooRoot, "iocs/malicious-npm-versions.json"),
+export const loadPackageIntel = cachedLoader<PackageIntel>(async (root) => {
+  const [blocklist, packages, versions] = await Promise.all([
+    readDataset(root, "blocklist/extensions.json"),
+    readDataset(root, "iocs/malicious-npm.txt"),
+    readDataset(root, "iocs/malicious-npm-versions.json"),
   ]);
-
-  const blocklistFile = JSON.parse(blocklistContent) as BlocklistFile;
-
   return {
-    blocklist: blocklistFile.extensions,
-    hashes: parseIOCFile(hashesContent, (hash) =>
+    blocklist: (JSON.parse(blocklist) as BlocklistFile).extensions,
+    maliciousNpmPackages: parseIOCFile(packages, (pkg) => pkg.toLowerCase()),
+    maliciousNpmVersions: parseMaliciousNpmVersions(versions),
+  };
+});
+
+export const loadIocData = cachedLoader<IocData>(async (root) => {
+  const [hashes, domains, ips, wallets, allowlist, accounts] = await Promise.all([
+    readDataset(root, "iocs/hashes.txt"),
+    readDataset(root, "iocs/c2-domains.txt"),
+    readDataset(root, "iocs/c2-ips.txt"),
+    readDataset(root, "iocs/wallets.txt"),
+    readDataset(root, "iocs/blockchain-extensions.txt"),
+    readDataset(root, "iocs/github-c2.txt"),
+  ]);
+  return {
+    hashes: parseIOCFile(hashes, (hash) =>
       /^[a-f0-9]{64}$/i.test(hash) ? hash.toLowerCase() : null,
     ),
-    domains: parseIOCFile(domainsContent, (domain) => defangDomain(domain).toLowerCase()),
-    ips: parseIOCFile(ipsContent, (ipWithPort) => ipWithPort.split(":")[0] ?? null),
-    maliciousNpmPackages: parseIOCFile(npmContent, (pkg) => pkg.toLowerCase()),
-    maliciousNpmVersions: parseMaliciousNpmVersions(npmVersionsContent),
-    wallets: parseWalletFile(walletsContent),
-    blockchainAllowlist: parseIOCFile(blockchainContent, (extId) => extId),
-    telemetryServices: parseTelemetryServices(telemetryContent),
-    githubC2Accounts: parseIOCFile(githubC2Content, (username) => username.toLowerCase()),
+    domains: parseIOCFile(domains, (domain) => defangDomain(domain).toLowerCase()),
+    ips: parseIOCFile(ips, (ip) => ip.split(":")[0] ?? null),
+    wallets: parseWalletFile(wallets),
+    blockchainAllowlist: parseIOCFile(allowlist, (id) => id),
+    githubC2Accounts: parseIOCFile(accounts, (user) => user.toLowerCase()),
   };
+});
+
+export const loadTelemetryServices = cachedLoader(async (root) =>
+  parseTelemetryServices(await readDataset(root, "telemetry/known-services.txt")),
+);
+
+/** Load all groups for callers that explicitly need the entire dataset. */
+export async function loadZooData(root = getZooRoot()): Promise<ZooData> {
+  const [intel, iocs, telemetryServices] = await Promise.all([
+    loadPackageIntel(root),
+    loadIocData(root),
+    loadTelemetryServices(root),
+  ]);
+  return { ...intel, ...iocs, telemetryServices };
 }

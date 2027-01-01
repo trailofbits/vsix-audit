@@ -1,12 +1,17 @@
 import type { Node, Span } from "oxc-parser";
 import { observedValue } from "#internal/scanner/observed-values.js";
-import type { SourceBindings } from "#internal/scanner/source-bindings.js";
-import type { Capability, Observation, ObservationKind } from "#internal/scanner/types.js";
-import { computeLineStarts, offsetToColumn, offsetToLine } from "#internal/scanner/utils.js";
+import type { TakeObservation } from "#internal/scanner/observation-limits.js";
+import type {
+  Capability,
+  SourceObservation,
+  SourceObservationKind,
+} from "#internal/scanner/types.js";
+import type { SourceFile } from "#internal/scanner/source-file.js";
+import { sliceSnippet } from "#internal/scanner/utils.js";
 
-type Operation = { kind: ObservationKind; capability: Capability };
+type Operation = { kind: SourceObservationKind; capability: Capability };
 function apis(
-  kind: ObservationKind,
+  kind: SourceObservationKind,
   capability: Capability,
   bases: string[],
   methods: string[],
@@ -90,20 +95,17 @@ const OPERATIONS = new Map<string, Operation>([
   ...apis("dynamic-call", "network", NETWORK_MODULES, ["*"]),
 ]);
 
-/** Collect source operations from the same parsed tree used by the AST security checks. */
+/** Collect source operations while visiting a single parsed file. */
 export class ObservationCollector {
-  readonly observations: Observation[] = [];
-  private readonly lines: number[];
+  readonly observations: SourceObservation[] = [];
 
   constructor(
-    private readonly filename: string,
-    private readonly source: string,
-  ) {
-    this.lines = computeLineStarts(source);
-  }
+    private readonly source: SourceFile,
+    private readonly take?: TakeObservation,
+  ) {}
 
   /** Record calls and imports with their original source spans; never evaluate fixture code. */
-  visit(node: Node, bindings: SourceBindings): void {
+  visit(node: Node, api: string | null): void {
     if (node.type === "ImportDeclaration") {
       if (node.importKind !== "type") {
         this.add(node, "import", "import", { kind: "module-load", capability: "execution" }, [
@@ -119,7 +121,6 @@ export class ObservationCollector {
       return;
     }
     if (node.type !== "CallExpression" && node.type !== "NewExpression") return;
-    const api = bindings.resolve(node.callee);
     if (api === null) return;
     const operation = OPERATIONS.get(api);
     if (operation !== undefined) this.add(node, api, "call", operation, node.arguments);
@@ -128,22 +129,25 @@ export class ObservationCollector {
   private add(
     span: Span,
     api: string,
-    evidence: Observation["evidence"],
+    evidence: SourceObservation["evidence"],
     operation: Operation,
     args: Node[],
   ): void {
+    if (this.take && !this.take(operation.kind, this.source.filename)) return;
+    const start = this.source.position(span.start);
+    const end = this.source.position(span.end);
     this.observations.push({
       ...operation,
       api,
       evidence,
-      arguments: args.map((arg) => observedValue(arg, this.source)),
-      snippet: this.source.slice(span.start, span.end).slice(0, 200),
+      arguments: args.map((arg) => observedValue(arg, this.source.content)),
+      snippet: sliceSnippet(this.source.content, span.start, Math.min(span.end, span.start + 200)),
       location: {
-        file: this.filename,
-        line: offsetToLine(span.start, this.lines),
-        column: offsetToColumn(span.start, this.lines) + 1,
-        endLine: offsetToLine(span.end, this.lines),
-        endColumn: offsetToColumn(span.end, this.lines) + 1,
+        file: this.source.filename,
+        line: start.line,
+        column: start.column,
+        endLine: end.line,
+        endColumn: end.column,
         start: span.start,
         end: span.end,
       },

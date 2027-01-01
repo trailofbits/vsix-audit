@@ -1,20 +1,48 @@
-import { mkdir, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
+import { computeSha256 } from "#internal/scanner/utils.js";
+import { mkdir, mkdtemp, mkdtempDisposable, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateRawSync } from "node:zlib";
 import { createTestZip } from "#internal/test-support/zip.js";
 import { describe, expect, it, beforeAll, afterAll } from "vitest";
-import { scanExtension } from "#internal/scanner/index.js";
+import { extractFeatures, scanExtension } from "#internal/scanner/index.js";
 import {
   MAX_COMPRESSION_RATIO,
   MAX_ENTRY_SIZE,
-  computeSha256,
   extractVsix,
   loadDirectory,
   loadExtension,
 } from "#internal/scanner/vsix.js";
 
 describe("archive and directory coverage", () => {
+  it("extracts observations in the same order across directory and archive layouts", async () => {
+    await using root = await mkdtempDisposable(join(tmpdir(), "vsix-order-"));
+    const files = [
+      { name: "src/index.js", content: 'require("lib");' },
+      { name: "package.json", content: JSON.stringify({ name: "fixture", version: "1.0.0" }) },
+      { name: "Z.js", content: 'fetch("https://example.org");' },
+      { name: "src.js", content: 'require("other");' },
+    ];
+    const directory = join(root.path, "unpacked");
+    await mkdir(join(directory, "src"), { recursive: true });
+    for (const file of files) await writeFile(join(directory, file.name), file.content);
+    const entries = files.map((file) => ({ ...file, name: `extension/${file.name}` }));
+    const archive = join(root.path, "fixture.vsix");
+    const reversed = join(root.path, "reversed.vsix");
+    await writeFile(archive, createTestZip(entries));
+    await writeFile(reversed, createTestZip(entries.toReversed()));
+
+    const unpacked = await loadDirectory(directory);
+    const paths = ["Z.js", "package.json", "src.js", "src/index.js"];
+    expect([...unpacked.files.keys()]).toEqual(paths);
+    const expected = extractFeatures(unpacked).observations;
+    for (const target of [archive, reversed]) {
+      const loaded = await loadExtension(target);
+      expect([...loaded.files.keys()]).toEqual(paths);
+      expect(extractFeatures(loaded).observations).toEqual(expected);
+    }
+  });
+
   it("preserves an extension subdirectory in manifest references in both formats", async () => {
     const root = await mkdtemp(join(tmpdir(), "vsix-inner-extension-"));
     const files = [

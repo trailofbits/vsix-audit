@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { brotliDecompressSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
-import { findLtrRangeOffsets } from "#internal/scanner/checks/bidi-ranges.js";
-import { checkObfuscation } from "#internal/scanner/checks/obfuscation.js";
+import { findLtrRangeOffsets } from "#internal/scanner/extractors/bidi-ranges.js";
+import { checkObfuscation } from "#internal/test-support/obfuscation.js";
 import type { Finding, VsixContents } from "#internal/scanner/types.js";
 
 const LRE = "\u202a";

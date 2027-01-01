@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRepositoryCheck } from "#internal/scanner/checks/repository.js";
-import type { VsixContents } from "#internal/scanner/types.js";
+import {
+  extractRepository,
+  type RepositoryEvidence,
+} from "#internal/scanner/extractors/repository.js";
 
 const fetchMock = vi.fn<typeof fetch>();
-function contents(repository?: unknown, xml?: string): VsixContents {
-  return {
+function contents(repository?: unknown, xml?: string): RepositoryEvidence {
+  return extractRepository({
     manifest: { name: "fixture", version: "1.0.0", repository },
     files:
       xml === undefined
         ? new Map<string, Buffer>()
         : new Map([["extension.vsixmanifest", Buffer.from(xml)]]),
     basePath: "/fixture",
-  };
+  });
 }
 
 beforeEach(() => {

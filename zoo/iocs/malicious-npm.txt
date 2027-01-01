@@ -10,14 +10,8 @@ postcss-transform-classes      # FAMOUS CHOLLIMA - typosquat postcss-modules
 sass-extract                   # FAMOUS CHOLLIMA - bundled malware
 @nicol-dev/my-vite-package     # FAMOUS CHOLLIMA - malicious vite plugin
 
-# Historical Supply Chain Attacks
-event-stream                   # 2018 - flatmap-stream backdoor targeting Copay wallet
-ua-parser-js                   # 2021 - cryptominer injection
-coa                            # 2021 - compromised maintainer
-rc                             # 2021 - compromised maintainer
-colors                         # 2022 - sabotage by maintainer
-faker                          # 2022 - sabotage by maintainer
-node-ipc                       # 2022 - protestware with data corruption
+# Entirely malicious packages. Put release-specific compromises in malicious-npm-versions.json.
+flatmap-stream                 # GHSA-mh6f-8j2x-4483 - backdoor in event-stream 3.3.6
 
 # Typosquatting Attacks
 crossenv                       # Typosquat of cross-env

@@ -1,6 +1,7 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { scanExtension, validateScanOptions } from "#internal/scanner/index.js";
+import { scanExtension } from "#internal/scanner/scan.js";
+import { validateScanOptions } from "#internal/scanner/options.js";
 import { createRepositoryCheck } from "#internal/scanner/checks/repository.js";
 import type {
   BatchScanResult,

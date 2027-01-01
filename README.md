@@ -6,7 +6,8 @@ findings so you can review extension behavior before installation or in a local 
 ## Reviewing behavior
 
 `vsix-audit info <extension> --verbose` summarizes source observations and detector
-indicators separately. JSON scan reports retain every observation in `observations`.
+indicators separately. JSON scan reports include retained observations and any
+[limit markers](#observation-limits) in `observations`.
 SARIF reports retain them in each run's `properties.observations` without creating
 security alerts for ordinary behavior.
 
@@ -15,10 +16,64 @@ vsix-audit scan ./extension --output json --no-threat-intel > report.json
 jq '.observations[] | select(.kind == "network-request")' report.json
 ```
 
-Observations include the API, arguments, evidence type, and original source span.
-They survive severity filtering and changes to threat intelligence. You can inspect
-network destinations, filesystem paths, process commands, and unresolved arguments
-when deciding which behavior to allow. Findings retain separate severity judgments.
+The CLI loads the extension once. Feature extraction records observations, then
+detection applies rules to them. YARA scans the loaded file bytes independently.
+The CLI combines the selected checks and filters findings by severity. The same
+module selection yields the same observations with or without threat intelligence.
+
+The loader sorts extension-relative paths once, in UTF-16 code unit order.
+With the same files and module selection, observation order is independent of
+directory traversal and ZIP entry order.
+
+Every scan records the SHA-256 digest and size of each loaded file, so you can
+compare files across versions. Only `ioc` checks hashes against known malware,
+and only when threat intelligence is enabled. Archive and native-code warnings
+apply to every scan.
+
+Use `--module` to limit other extraction work. For example, `--module deps`
+collects import references and resolved versions without parsing the AST.
+Selecting both `deps` and `intel` collects the version inventory once.
+
+JSON reports include the root `package.json` declarations in `manifest`, including
+`main`, `browser`, `activationEvents`, `extensionDependencies`, `dependencies`,
+`devDependencies`, and `scripts` when present. This also applies to an AST-only
+scan. SARIF stores these declarations in `properties.manifest` on each run.
+
+Use each observation's `kind` and `location` to decide what you can verify.
+The [per-file limits](#observation-limits) apply to the following evidence.
+
+| Module            | Evidence                                                                                           | How to verify it                                                                                                               |
+| ----------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `manifest`        | `theme-contributions` with theme and icon theme counts, `node-entry-point` and `web-entry-point`   | Follow the JSON Pointer in `package.json`. A declared path alone cannot establish that the code runs.                          |
+| `ast`             | Calls and imports, including the API and arguments                                                 | Inspect the file at the full source span.                                                                                      |
+| `deps` or `intel` | `dependency-version` for npm runtime lock entries and bundled package metadata                     | Follow the JSON Pointer in `location.pointer` within `location.file`. A lock entry alone cannot prove the package was bundled. |
+| `execution`       | Process names, resolved process calls, task presentation matches and first sites of other patterns | `callLike` describes text followed by `(` or `?.(`. Inspect `process-execution` for the resolved API and arguments.            |
+| `telemetry`       | `url-reference` for every HTTP and HTTPS text match in JS and TS files                             | Inspect the surrounding code to see how the URL is used.                                                                       |
+| `telemetry`       | `telemetry-field` for field names such as `machineId`, with all offsets per spelling               | Inspect each occurrence in the file. Offsets count UTF-16 code units from zero.                                                |
+| `obfuscation`     | `unicode` counts, selector and bidi occurrences, and `entropy` region summaries                    | Inspect `occurrences` for individual controls and the first location for other patterns.                                       |
+| Every scan        | `file-hash`                                                                                        | Verify the SHA-256 digest against the original file bytes.                                                                     |
+| `ioc`             | `domain-candidate`, `ip-candidate`, `github-account` and `wallet-candidate`                        | Follow the source position or byte offset.                                                                                     |
+| `repository`      | `repository-link` for supported GitHub declarations                                                | Check the named field in the indicated manifest.                                                                               |
+
+Execution, obfuscation, telemetry, dependency and intelligence checks share one
+text scan of JS and TS files. It records each non-relative literal import once,
+including Node built-ins and VS Code. Each `import-reference` includes the
+specifier, syntax (`import`, `require` or `dynamic-import`) and source span.
+Each check decides which references matter. Dependency checks use the root
+package name, so `@org/lib/tools` refers to `@org/lib`. An import can flag a
+package missing from the manifest, but it cannot establish a version.
+
+Text matches can occur in comments or strings and miss computed names. The same
+site can also produce a separate AST `module-load` observation. Do not count
+these as two calls. Relative paths remain visible to the AST module.
+
+URL observations preserve the original text and source span of each retained occurrence,
+including repeated URLs and documentation links. Telemetry detection decides
+which URLs look like endpoints. A URL alone does not establish a network request.
+
+Only AST observations carry an `api` field. The capability summary in `info` uses
+these observations and lists detector indicators separately. Review reports before
+sharing them because they can contain source excerpts, URLs and package scripts.
 
 The AST module recognizes common Node filesystem and process APIs, network clients,
 VS Code authentication APIs, code execution, and module loads. It resolves direct
@@ -49,7 +104,7 @@ The scanner runs nine detection modules by default. Add `--check-repository` for
 repository checks over GitHub's API. Select individual checks with `--module`, for
 example `--module manifest,execution,deps,intel` for package and execution analysis.
 
-### Manifest, Execution, Dependency, And Intel Analysis (`package.ts`)
+### Manifest, execution, dependencies, and intelligence (`package.ts`, `execution.ts`)
 
 Examines `package.json`, extension manifest behavior, runtime execution patterns, and
 package-related threat intelligence.
@@ -59,26 +114,84 @@ package-related threat intelligence.
 | Blocklist              | Extension ID matches known malicious extensions                                 | Critical        |
 | Wildcard activation    | `activationEvents: ["*"]` - runs on every action                                | High            |
 | Startup activation     | `onStartupFinished` - runs at VS Code launch                                    | Medium          |
-| Theme with code        | Theme extension that has a `main` entry point                                   | High            |
-| Malicious npm packages | Dependencies matching known malware package names                               | Critical        |
+| Theme with code        | A theme or icon theme declaration alongside a `main` or `browser` entry point   | High            |
+| Malicious npm packages | Declared runtime dependencies or imports matching known malicious package names | Critical        |
 | Malicious npm versions | Resolved/bundled dependency versions matching known compromised releases        | Critical        |
-| Typosquatting          | Dependencies within edit distance 1-2 of popular packages (lodash, axios, etc.) | High            |
+| Typosquatting          | Listed typo in a dependency or import, or a similar name in a declaration       | High/Medium     |
 | Lifecycle scripts      | `preinstall`/`postinstall` scripts with suspicious patterns                     | Critical/Medium |
-| Hidden task execution  | VS Code tasks executed with suppressed task UI                                  | High            |
+| Hidden task execution  | A task launch and a matching presentation setting in the same file              | High            |
 | GitHub SHA execution   | `npx`/`npm exec` against `github:owner/repo#sha`                                | Critical        |
 | Startup execution      | `onStartupFinished` paired with task/process launch behavior                    | High            |
 
+Package intelligence separates malicious names from compromised releases.
+An advisory for specific versions takes precedence over a name-only entry.
+The scanner requires an exact affected version from a runtime npm lockfile
+entry or a bundled package manifest. A source import or dependency range
+alone cannot identify the installed release.
+
+The typosquatting check flags explicitly listed spellings at high severity.
+Edit distance alone produces a medium-severity hint for a declared dependency.
+Undeclared imports remain available as observations.
+
+The hidden-task check reports at most one finding per file. Inspect each
+`presentation` reference to verify which task it affects. A setting such as
+`focus = false` alone does not establish that the task is hidden.
+
+The startup check requires an explicit `onStartupFinished` event. It reports
+one site, preferring a VS Code task, then a resolved `child_process` call in
+a file importing the module. The finding's `metadata.api` identifies that call.
+The scanner recognizes aliases, wrapped calls such as `(0, cp.spawn)(args)`,
+and calls through Node's `util.promisify` for `exec` and `execFile`. Execution
+and AST share these observations. With execution alone, the scanner parses
+only JS and TS files with a recorded process import.
+
+If the binding is unresolved, `metadata.evidence: "text"` identifies a weaker
+signal. In a file importing `child_process` or `node:child_process`, it requires
+a call-shaped name such as `spawn(args)`. An import alone is insufficient.
+In other files, a bare name can qualify. Text matches can include unrelated
+methods such as `RegExp.exec`. Verify that activation reaches the cited code
+and that any runtime conditions hold.
+
 ### Indicators of Compromise (`ioc.ts`)
 
-Matches against curated threat intelligence from `zoo/iocs/`.
+Extraction collects candidates without loading threat intelligence. A dotted
+JavaScript name can look like a domain. A wallet pattern can occur in encoded
+data. Detection applies the filters, allowlists and local lists in `zoo/iocs/`
+to these observations without reopening files.
 
-| Check          | Detection Method                                                    | Severity |
-| -------------- | ------------------------------------------------------------------- | -------- |
-| Malware hashes | SHA256 hash of files matches known samples                          | Critical |
-| C2 domains     | Domain extraction matched against blocklist                         | Critical |
-| C2 IPs         | IPv4 extraction (excludes private ranges) matched against blocklist | Critical |
-| GitHub C2      | GitHub API/raw URLs referencing known C2 accounts                   | Critical |
-| Crypto wallets | BTC (legacy/SegWit/Bech32), ETH, Monero, Solana address patterns    | High     |
+Domain extraction checks the last label against a bundled [IANA TLD
+snapshot](https://data.iana.org/TLD/tlds-alpha-by-domain.txt) before applying
+the per-file limit. It also keeps the [special-use suffixes](https://www.iana.org/assignments/special-use-domain-names/)
+`.alt`, `.example`, `.invalid`, `.local`, `.localhost`, `.onion` and `.test`,
+plus `.corp`, `.home`, `.internal`, `.intranet`, `.lan`, `.i2p`, `.bit` and `.eth`.
+The check is offline. Other private suffixes and newly delegated TLDs can
+be missed. Replaying a saved scan with new threat intelligence cannot
+recover omitted names. URL, network-call and IPv4 extraction are independent.
+
+Maintainers can refresh the snapshot with
+`node scripts/update-tlds.mjs /path/to/tlds-alpha-by-domain.txt` and rebuild.
+
+Repeated domains and IPv4 addresses on one line share a count and the first
+column. Binary matches retain individual byte offsets. Each GitHub account has
+one reference per file. Wallet candidates carry `encoded: true` when the entire
+match falls inside a long Base64 run, a certificate body or a recognized npm
+lockfile integrity digest. Generic wallet detection skips those occurrences.
+Known malicious wallets remain eligible, as do separate occurrences elsewhere.
+
+In root or nested `package-lock.json` and `npm-shrinkwrap.json` files, extraction
+checks versioned dependency entries in npm lockfile formats 1–3. The `integrity`
+value must be a single literal SHA-1, SHA-256, SHA-384 or SHA-512 digest with
+canonical Base64 and the expected byte length. This verifies the format only.
+The scanner does not fetch or verify the dependency. Malformed files, files
+over 16 MiB and JSON nested beyond 128 levels get no lockfile exemption.
+
+| Check          | Detection Method                                                  | Severity                                   |
+| -------------- | ----------------------------------------------------------------- | ------------------------------------------ |
+| Malware hashes | SHA256 hash of files matches known samples                        | Critical                                   |
+| C2 domains     | Domain extraction matched against blocklist                       | Critical                                   |
+| C2 IPs         | Match IPv4 candidates against blocklist, excluding private ranges | Critical                                   |
+| GitHub C2      | GitHub API/raw URLs referencing known C2 accounts                 | Critical                                   |
+| Crypto wallets | BTC (legacy/SegWit/Bech32), ETH, Monero, Solana address patterns  | High, critical for known malicious wallets |
 
 ### AST Analysis (`ast.ts`)
 
@@ -109,6 +222,15 @@ Detects obfuscation techniques used to hide malicious intent.
 | `INVISIBLE_CODE_EXECUTION` | Invisible chars near `eval`/`Function`/`exec`                     | Critical |
 
 JavaScript obfuscation patterns (hex variables, `fromCharCode` arrays, eval+decode, packers) are now detected via YARA rules for better accuracy.
+
+After excluding ordinary emoji presentation sequences and the U+202A cases below,
+extraction retains every remaining variation selector and bidirectional control
+in the ranges listed above. Each `occurrences` entry includes the character, a
+zero-based UTF-16 index, one-based line and column, and a short excerpt.
+
+Detection checks for at least five such characters in a file. To report
+`INVISIBLE_CODE_EXECUTION`, at least one must have an execution pattern entirely
+within 200 characters on either side. The finding counts only the nearby characters.
 
 The Unicode check exempts U+202A only at validated range endpoints in regex literals and
 at one known KaTeX lexer position in the exact Markdown All in One 3.6.3 source bundle.
@@ -145,12 +267,22 @@ External YARA-X engine for complex pattern matching. Rules loaded from `zoo/sign
 Reports references to external analytics, crash-reporting, and application performance
 monitoring services. Static references do not establish that a request executes.
 
-| Check           | What It Detects                                                   | Severity      |
-| --------------- | ----------------------------------------------------------------- | ------------- |
-| SDK imports     | Known telemetry packages (Sentry, Mixpanel, PostHog, AppInsights) | High          |
-| Endpoint URLs   | URLs matching known telemetry services from `zoo/telemetry/`      | High          |
-| Telemetry paths | API paths like `/collect`, `/track`, `/ingest`, `/metrics`        | High          |
-| Data collection | Patterns near telemetry code (machine_id, user_id, file_paths)    | Informational |
+| Check           | What It Detects                                                   | Severity |
+| --------------- | ----------------------------------------------------------------- | -------- |
+| SDK imports     | Known telemetry packages (Sentry, Mixpanel, PostHog, AppInsights) | High     |
+| Endpoint URLs   | URLs matching known telemetry services from `zoo/telemetry/`      | High     |
+| Telemetry paths | API paths like `/collect`, `/track`, `/ingest`, `/metrics`        | High     |
+
+Each distinct endpoint URL or SDK package has its own finding. For repeated
+references, the location and nearby fields come from the first site in filename
+and source order. The observations retain repeated occurrences.
+
+Extraction looks for field matches in scripts, even in files without telemetry
+references. Each `telemetry-field` gives the first location and all start offsets
+for one spelling in one file. Detection checks 1,000 characters on either side
+of the start of an SDK import or endpoint URL in the same file. Nearby names
+appear in `dataCollected` as hints. Proximity does not establish transmission
+or change the finding severity.
 
 The report records telemetry settings and `isTelemetryEnabled` references as hints.
 It marks opt-out enforcement as unverified and retains the finding severity. A reference
@@ -297,21 +429,59 @@ Displays: name, publisher, version, activation events, entry points, contributio
 
 ### Scan Options
 
-| Option                   | Description                                                                      |
-| ------------------------ | -------------------------------------------------------------------------------- |
-| `-o, --output <format>`  | Output format: `text`, `json`, or `sarif` (default: `text`)                      |
-| `-s, --severity <level>` | Minimum severity to report: `low`, `medium`, `high`, `critical` (default: `low`) |
-| `-m, --module <names>`   | Comma-separated detection modules to run                                         |
-| `-r, --recursive`        | Recursively scan all .vsix files in a directory                                  |
-| `-j, --jobs <n>`         | Number of parallel scans (default: 4, used with --recursive)                     |
-| `--no-cache`             | Bypass cache, download fresh                                                     |
-| `--force`                | Re-download even if cached                                                       |
-| `--all-registries`       | Scan from all registries (Marketplace + OpenVSX + Cursor)                        |
-| `--threat-intel <mode>`  | Threat intelligence mode: `local` or `none` (default: `local`)                   |
-| `--no-threat-intel`      | Disable threat-intelligence datasets while keeping generic detections            |
-| `--strict`               | Exit with an error if scan coverage is degraded                                  |
-| `--require-yara`         | Exit with an error if YARA scanning cannot run                                   |
-| `--check-repository`     | Check declared GitHub source repositories over the network                       |
+| Option                             | Description                                                                      |
+| ---------------------------------- | -------------------------------------------------------------------------------- |
+| `-o, --output <format>`            | Output format: `text`, `json`, or `sarif` (default: `text`)                      |
+| `-s, --severity <level>`           | Minimum severity to report: `low`, `medium`, `high`, `critical` (default: `low`) |
+| `-m, --module <names>`             | Comma-separated detection modules to run                                         |
+| `-r, --recursive`                  | Recursively scan all .vsix files in a directory                                  |
+| `-j, --jobs <n>`                   | Number of parallel scans (default: 4, used with --recursive)                     |
+| `--no-cache`                       | Bypass cache, download fresh                                                     |
+| `--force`                          | Re-download even if cached                                                       |
+| `--all-registries`                 | Scan from all registries (Marketplace + OpenVSX + Cursor)                        |
+| `--threat-intel <mode>`            | Threat intelligence mode: `local` or `none` (default: `local`)                   |
+| `--no-threat-intel`                | Disable threat-intelligence datasets while keeping generic detections            |
+| `--observation-limit <kind=count>` | Override the per-file limit for one observation kind. Repeat for more kinds.     |
+| `--strict`                         | Exit with an error if scan coverage is degraded                                  |
+| `--require-yara`                   | Exit with an error if YARA scanning cannot run                                   |
+| `--check-repository`               | Check declared GitHub source repositories over the network                       |
+
+### Observation Limits
+
+The scanner keeps the first N observations of each kind in each file, in the
+order the extractor emits them. Some extractors visit patterns in groups.
+Counts apply after grouping, so repeated occurrences of one domain on a text
+line share one slot. Each file and kind has an independent limit.
+
+On the next observation, the scanner adds one `limit-exceeded` record for that
+file and kind. It also warns and marks the selected modules that rely on the
+omitted evidence incomplete. Other kinds and files continue. For example, an
+import limit can affect both dependency and telemetry checks. Detection can
+miss evidence beyond the limit. Use `--strict` to exit with code 2 on overflow.
+
+```bash
+vsix-audit scan ./extension.vsix --output json \
+  --observation-limit network-request=100 --observation-limit url-reference=500
+```
+
+```json
+{
+  "kind": "limit-exceeded",
+  "observationKind": "network-request",
+  "limit": 100,
+  "location": { "file": "main.js" }
+}
+```
+
+Use positive integer counts. The per-file default for `process-execution` is
+256 observations. The other [defaults](src/scanner/observation-limits.ts)
+are ten times the largest per-file count for each kind in a sample of ten
+popular Open VSX extensions, with additional packages for kinds absent from
+that sample. `extractFeatures` and `scanExtension` accept overrides such as
+`{ observationLimits: { "network-request": 100 } }`. Raise the limit and
+extract again to recover omitted rows. Replaying saved features preserves
+the markers. The limits count observations, so they do not bound the size
+of individual rows, other saved detector inputs or the full package.
 
 ### Repository Checks
 
@@ -323,8 +493,13 @@ vsix-audit scan ./extension.vsix --module repository
 Repository checks read the root `package.json` repository field and the VSIX metadata
 properties `Microsoft.VisualStudio.Services.Links.Source` and
 `Microsoft.VisualStudio.Services.Links.GitHub`. They support GitHub web links, Git URLs,
-and npm's GitHub shorthand. Other hosts remain unverified. Default scans stay offline
-after any requested extension download.
+and npm's GitHub shorthand. Extraction records normalized GitHub URLs and warnings for
+unsupported or malformed declarations. Only a successful extraction with no declared
+links can produce a missing-repository finding.
+
+Replaying saved features requires explicit repository selection to contact GitHub.
+Each new scan checks the current repository status. Default scans stay offline after
+any requested extension download.
 
 Missing links, inaccessible repositories or owners, and repositories with no commits
 produce low-severity findings. A repository may be private, and source disclosure is
@@ -339,11 +514,23 @@ endpoints, and share bounded lookups within a batch. Rate-limited batches stop s
 ### Coverage Degradation
 
 `vsix-audit` reports incomplete work in `metadata.coverage`, independently of the
-minimum severity selected for findings. `incompleteModules` names checks that failed or
-could not finish. Empty or invalid YARA rules, parser recovery errors, skipped input
-files, and missing entry points degrade coverage. `--require-yara` returns exit code `2`
-when YARA coverage is incomplete. Missing detection datasets fail with a named error;
-required data never silently becomes an empty dataset.
+minimum severity selected for findings. `completedModules` includes checks that
+finished with zero matches. `incompleteModules` includes checks that ran but
+could not finish, even if they retained partial observations. `skippedModules`
+includes checks excluded by module selection or disabled settings.
+
+The JSON `inventory` lists every module in scanner order. Each entry's `status`
+replaces `enabled` and matches the corresponding coverage group (`completed`,
+`incomplete` or `skipped`). Skipped entries omit file and rule counts.
+
+Empty or invalid YARA rules, parser recovery errors, unreadable dependency metadata,
+skipped input files, and missing entry points degrade coverage. `--require-yara`
+returns exit code `2` when YARA coverage is incomplete.
+
+Only selected checks load their datasets. Missing required data fails with an
+error naming the file. `--no-threat-intel` skips package intelligence and IOC
+lists while preserving generic wallet checks. Telemetry uses its own service
+catalog and YARA uses its own rules when selected.
 
 Directory scans include bundled dependencies and apply the archive entry-point and size
 checks, including files inside `.git` directories. Symbolic links and special files inside

@@ -6,6 +6,21 @@ import { describe, expect, it } from "vitest";
 const root = join(import.meta.dirname, "..");
 
 describe("production package", () => {
+  it("imports the built scanner without starting the CLI", () => {
+    const script = [
+      'import { createRequire } from "node:module";',
+      'const scanner = await import(createRequire(import.meta.url).resolve("."));',
+      "console.log(typeof scanner.loadExtension, typeof scanner.extractFeatures, typeof scanner.detectFromFeatures, typeof scanner.scanYara);",
+    ].join("\n");
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toBe("function function function function\n");
+  });
+
   it("publishes no compiled tests and keeps type packages out of runtime dependencies", async () => {
     const result = spawnSync("npm", ["pack", "--dry-run", "--ignore-scripts", "--json"], {
       cwd: root,

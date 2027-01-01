@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { printTextReport, toSarif } from "#internal/formatters.js";
 import { hasCoverageExitFailure } from "#internal/scan-options.js";
-import { checkYara, isYaraAvailable } from "#internal/scanner/checks/yara.js";
+import { scanYara, isYaraAvailable } from "#internal/scanner/checks/yara.js";
 import { scanExtension } from "#internal/scanner/index.js";
 import { loadZooData } from "#internal/scanner/loaders/zoo.js";
 import type { ScanResult } from "#internal/scanner/types.js";
@@ -68,6 +68,7 @@ describe("local coverage regressions", () => {
 
 function report(): ScanResult {
   return {
+    manifest: {},
     observations: [],
     extension: { id: "test.fixture", name: "fixture", version: "1.0.0" },
     findings: [
@@ -84,7 +85,13 @@ function report(): ScanResult {
     metadata: {
       scannedAt: "2026-10-31T00:00:00Z",
       scanDuration: 1,
-      coverage: { degraded: false, warnings: [], incompleteModules: [] },
+      coverage: {
+        degraded: false,
+        warnings: [],
+        completedModules: [],
+        skippedModules: [],
+        incompleteModules: [],
+      },
     },
   };
 }
@@ -107,6 +114,8 @@ describe("report fidelity", () => {
     scan.metadata.coverage = {
       degraded: true,
       warnings: ["Cannot verify repository"],
+      completedModules: [],
+      skippedModules: [],
       incompleteModules: ["repository"],
     };
     const run = toSarif(scan, "test").runs[0];
@@ -158,7 +167,7 @@ describe("YARA evidence", () => {
     const contents = await loadDirectory(root);
     contents.files.clear();
     contents.files.set("main.js", Buffer.from("sentinel\n".repeat(30)));
-    const result = await checkYara(contents, rules);
+    const result = await scanYara(contents, rules);
     expect(result.warnings).toEqual([]);
     expect(result.findings[0]?.metadata?.matches).toHaveLength(20);
     expect(result.findings[0]?.metadata?.totalMatches).toBe(30);
@@ -177,7 +186,7 @@ describe("YARA evidence", () => {
       const contents = await loadDirectory(root);
       contents.files.clear();
       contents.files.set("binding.node", Buffer.from([0, 0xff, ...Buffer.from("sentinel")]));
-      const result = await checkYara(contents, rules);
+      const result = await scanYara(contents, rules);
       expect(result.warnings.join(" ")).toContain("binding.node");
       expect(result.findings).toMatchObject([{ id: "YARA_SKIPPED_BINARY" }]);
     },
@@ -197,7 +206,7 @@ describe("YARA evidence", () => {
     await writeFile(join(root, "main.js"), source);
     const contents = await loadDirectory(root);
     contents.files.delete("rules/evidence.yar");
-    const result = await checkYara(contents, rules);
+    const result = await scanYara(contents, rules);
     expect(result.warnings).toEqual([]);
     expect(result.findings).toMatchObject([
       {
@@ -218,7 +227,7 @@ describe("script YARA format boundaries", () => {
       const contents = await loadDirectory(root);
       contents.files.clear();
       contents.files.set(file, Buffer.from([0x7f, 0x45, 0x4c, 0x46, ...Buffer.from("sentinel")]));
-      const result = await checkYara(contents);
+      const result = await scanYara(contents);
       expect(result.findings).toMatchObject([{ id: "YARA_SKIPPED_BINARY" }]);
       expect(result.warnings.join(" ")).toContain(file);
     },
@@ -236,7 +245,7 @@ describe("script YARA format boundaries", () => {
       const contents = await loadDirectory(root);
       contents.files.clear();
       contents.files.set("main.js", Buffer.from("sentinel\n".repeat(240_000)));
-      const result = await checkYara(contents, rules);
+      const result = await scanYara(contents, rules);
       expect(result.warnings).toEqual([]);
       expect(result.findings).toMatchObject([
         {
@@ -262,6 +271,6 @@ describe("script YARA format boundaries", () => {
     const contents = await loadDirectory(root);
     contents.files.clear();
     contents.files.set("images/help.gif", gif);
-    expect(await checkYara(contents)).toEqual({ findings: [], warnings: [] });
+    expect(await scanYara(contents)).toEqual({ findings: [], warnings: [] });
   });
 });

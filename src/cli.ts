@@ -42,6 +42,7 @@ import type {
 } from "#internal/scanner/types.js";
 import { loadExtension } from "#internal/scanner/vsix.js";
 import { isScannable, JS_EXTENSIONS } from "#internal/scanner/constants.js";
+import { sliceSnippet } from "#internal/scanner/utils.js";
 
 const require = createRequire(import.meta.url);
 const { version: VERSION } = require("../package.json") as {
@@ -401,7 +402,7 @@ cli
       }
 
       const contents = await loadExtension(infoTarget);
-      const scanResult = await scanExtension(infoTarget, {
+      const scanResult = await scanExtension(contents, {
         output: "text",
         severity: "low",
       });
@@ -518,7 +519,7 @@ function printCapabilities(capabilities: Capabilities, verbose: boolean): void {
 function printCapabilityEvidence(evidence: Capabilities["network"]["evidence"]): void {
   for (const ev of evidence.slice(0, 5)) {
     const loc = `${ev.file}:${ev.line}:${ev.column}`;
-    const excerpt = ev.matched.slice(0, 40);
+    const excerpt = sliceSnippet(ev.matched, 0, 40);
     const matched = excerpt === "" ? "" : pc.dim(` (${terminalText(excerpt)})`);
     console.log(`                  ${pc.dim("└")} ${pc.dim(terminalText(loc))}${matched}`);
   }

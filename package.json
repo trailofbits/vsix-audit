@@ -28,8 +28,8 @@
     "zoo"
   ],
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/scanner/index.js",
+  "types": "./dist/scanner/index.d.ts",
   "imports": {
     "#internal/*": "./dist/*"
   },

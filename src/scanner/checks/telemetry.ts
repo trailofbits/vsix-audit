@@ -1,17 +1,13 @@
-import { isScannable, JS_EXTENSIONS } from "#internal/scanner/constants.js";
 import type {
   Finding,
+  ImportObservation,
+  Observation,
   TelemetryCategory,
+  TelemetryFieldObservation,
   TelemetryServiceInfo,
-  VsixContents,
-  VsixManifest,
-  ZooData,
+  UrlObservation,
 } from "#internal/scanner/types.js";
-import {
-  computeLineStarts,
-  findLineNumberByString,
-  getStringContent,
-} from "#internal/scanner/utils.js";
+import type { TelemetryEvidence } from "#internal/scanner/extractors/telemetry.js";
 
 /**
  * Known telemetry SDK packages and their service info.
@@ -83,53 +79,6 @@ const DOCUMENTATION_DOMAINS = new Set([
   "vuejs.org",
   "angular.io",
 ]);
-
-/**
- * Data fields commonly collected by telemetry.
- */
-const DATA_COLLECTION_PATTERNS: Array<{ pattern: RegExp; field: string }> = [
-  { pattern: /extension[_-]?version/i, field: "extension_version" },
-  { pattern: /vscode[_-]?version/i, field: "vscode_version" },
-  { pattern: /os[_-]?platform/i, field: "os_platform" },
-  { pattern: /os[_-]?version/i, field: "os_version" },
-  { pattern: /machine[_-]?id/i, field: "machine_id" },
-  { pattern: /session[_-]?id/i, field: "session_id" },
-  { pattern: /user[_-]?id/i, field: "user_id" },
-  { pattern: /workspace[_-]?info/i, field: "workspace_info" },
-  { pattern: /file[_-]?paths?/i, field: "file_paths" },
-  { pattern: /user[_-]?behavior/i, field: "user_behavior" },
-  { pattern: /language[_-]?id/i, field: "language_id" },
-  { pattern: /activation[_-]?event/i, field: "activation_event" },
-  { pattern: /command[_-]?id/i, field: "command_id" },
-  { pattern: /error[_-]?stack/i, field: "error_stack" },
-  { pattern: /performance[_-]?metrics/i, field: "performance_metrics" },
-];
-
-interface TelemetryDetection {
-  serviceName: string;
-  serviceCategory: TelemetryCategory;
-  endpoint: string | null;
-  sdkPackage: string | null;
-  isKnownService: boolean;
-  dataCollected: string[];
-  optOutReferences: string[];
-  file: string;
-  line: number | undefined;
-}
-
-/**
- * Extract URLs from code content.
- */
-function extractUrls(content: string): Array<{ url: string; index: number }> {
-  const urlPattern = /https?:\/\/[^\s"'`<>\])}]+/gi;
-  const results: Array<{ url: string; index: number }> = [];
-
-  for (const match of content.matchAll(urlPattern)) {
-    results.push({ url: match[0], index: match.index });
-  }
-
-  return results;
-}
 
 /**
  * Extract domain from a URL.
@@ -211,231 +160,112 @@ function isTelemetryPath(url: string): boolean {
   }
 }
 
-/**
- * Detect SDK imports in code (both ESM and CommonJS).
- */
-function detectSdkImports(
-  content: string,
-): Array<{ pkg: string; info: { name: string; category: TelemetryCategory }; index: number }> {
-  const results: Array<{
-    pkg: string;
-    info: { name: string; category: TelemetryCategory };
-    index: number;
-  }> = [];
+const PROXIMITY = 1000;
 
-  // ESM: import ... from "package"
-  const esmPattern = /import\s+(?:[\w{},\s*]+\s+from\s+)?["']([^"']+)["']/g;
-  for (const match of content.matchAll(esmPattern)) {
-    const pkg = match[1];
-    if (pkg !== undefined && pkg !== "" && TELEMETRY_SDKS[pkg]) {
-      const info = TELEMETRY_SDKS[pkg];
-      results.push({ pkg, info, index: match.index });
-    }
+/** Match the same text that would fit inside the window around the SDK or URL start. */
+function nearbyFields(fields: TelemetryFieldObservation[], start: number): string[] {
+  const nearby = new Set<string>();
+  const from = start - PROXIMITY;
+  const to = start + PROXIMITY;
+  for (const { field, matched, offsets } of fields) {
+    // At the right edge, "filePath" still matches when the optional "s" falls outside.
+    const length = field === "file_paths" ? matched.replace(/s$/i, "").length : matched.length;
+    if (offsets.some((offset) => offset >= from && offset + length <= to)) nearby.add(field);
   }
-
-  // CommonJS: require("package")
-  const cjsPattern = /require\s*\(\s*["']([^"']+)["']\s*\)/g;
-  for (const match of content.matchAll(cjsPattern)) {
-    const pkg = match[1];
-    if (pkg !== undefined && pkg !== "" && TELEMETRY_SDKS[pkg]) {
-      const info = TELEMETRY_SDKS[pkg];
-      results.push({ pkg, info, index: match.index });
-    }
-  }
-
-  return results;
+  return [...nearby];
 }
 
-function manifestTelemetrySettings(manifest: VsixManifest): string[] {
-  const configuration = manifest.contributes?.["configuration"];
-  const configurations: unknown[] = Array.isArray(configuration) ? configuration : [configuration];
-  const settings: string[] = [];
-  for (const item of configurations) {
-    if (typeof item !== "object" || item === null || !("properties" in item)) continue;
-    const properties = item.properties;
-    if (typeof properties !== "object" || properties === null) continue;
-    settings.push(
-      ...Object.keys(properties).filter((key) => /telemetry|analytics|tracking/i.test(key)),
-    );
-  }
-  return settings;
-}
-
-function collectOptOutReferences(manifest: VsixManifest, files: Map<string, string>): string[] {
-  const references = new Set(manifestTelemetrySettings(manifest));
-  for (const content of files.values()) {
-    if (/\bisTelemetryEnabled\b/.test(content)) references.add("isTelemetryEnabled");
-    const settings = /(?:get|config\.get)\s*\(\s*["']([^"']*telemetry[^"']*)["']/gi;
-    for (const match of content.matchAll(settings)) {
-      if (match[1] !== undefined) references.add(match[1]);
-    }
-  }
-  return [...references];
-}
-
-/**
- * Detect data collection patterns near a given position in the code.
- */
-function detectDataCollection(content: string, nearIndex: number): string[] {
-  // Look at 2000 chars around the telemetry code for data patterns
-  const contextStart = Math.max(0, nearIndex - 1000);
-  const contextEnd = Math.min(content.length, nearIndex + 1000);
-  const context = content.slice(contextStart, contextEnd);
-
-  const collected: string[] = [];
-  for (const { pattern, field } of DATA_COLLECTION_PATTERNS) {
-    if (pattern.test(context)) {
-      collected.push(field);
-    }
-  }
-
-  return collected;
-}
-
-interface EndpointService {
+interface TelemetryService {
   name: string;
   category: TelemetryCategory;
   key: string;
   known: boolean;
 }
 
+function sdkService(specifier: string): TelemetryService | undefined {
+  if (!Object.hasOwn(TELEMETRY_SDKS, specifier)) return undefined;
+  const info = TELEMETRY_SDKS[specifier];
+  if (!info) return undefined;
+  return { name: info.name, category: info.category, key: `sdk:${specifier}`, known: true };
+}
+
 function endpointService(
   url: string,
   services: Map<string, TelemetryServiceInfo>,
-): EndpointService | undefined {
+): TelemetryService | undefined {
   const domain = extractDomain(url);
   if (domain === null || domain === "" || isDocumentationUrl(url)) return undefined;
   const info = services.get(domain);
   if (info !== undefined) {
-    return { name: info.name, category: info.category, key: `${info.name}:endpoint`, known: true };
+    return { name: info.name, category: info.category, key: url, known: true };
   }
   if (!isTelemetryPath(url)) return undefined;
-  return { name: domain, category: "analytics", key: `unknown:endpoint:${domain}`, known: false };
+  return { name: domain, category: "analytics", key: url, known: false };
 }
 
-/**
- * Analyze a file for telemetry usage.
- */
-function analyzeFile(
-  filename: string,
-  content: string,
-  context: {
-    telemetryServices: Map<string, TelemetryServiceInfo>;
-    optOutReferences: string[];
-    seenServices: Set<string>;
-  },
-): TelemetryDetection[] {
-  const { telemetryServices, optOutReferences, seenServices } = context;
-  const detections: TelemetryDetection[] = [];
-  const lineStarts = computeLineStarts(content);
-
-  // Detect SDK imports
-  const sdkImports = detectSdkImports(content);
-  for (const { pkg, info, index } of sdkImports) {
-    const serviceKey = `${info.name}:sdk`;
-    if (seenServices.has(serviceKey)) continue;
-    seenServices.add(serviceKey);
-
-    const line = findLineNumberByString(content, pkg, lineStarts);
-    const dataCollected = detectDataCollection(content, index);
-
-    detections.push({
-      serviceName: info.name,
-      serviceCategory: info.category,
-      endpoint: null,
-      sdkPackage: pkg,
-      isKnownService: true,
-      dataCollected,
-      optOutReferences,
-      file: filename,
-      line,
-    });
-  }
-
-  for (const { url, index } of extractUrls(content)) {
-    const service = endpointService(url, telemetryServices);
-    if (service === undefined || seenServices.has(service.key)) continue;
-    seenServices.add(service.key);
-    detections.push({
-      serviceName: service.name,
-      serviceCategory: service.category,
-      endpoint: url,
-      sdkPackage: null,
-      isKnownService: service.known,
-      dataCollected: detectDataCollection(content, index),
-      optOutReferences,
-      file: filename,
-      line: findLineNumberByString(content, url, lineStarts),
-    });
-  }
-
-  return detections;
-}
-
-/**
- * Convert a detection to a finding.
- */
-function detectionToFinding(detection: TelemetryDetection): Finding {
+function telemetryFinding(
+  item: ImportObservation | UrlObservation,
+  service: TelemetryService,
+  dataCollected: string[],
+  optOutReferences: string[],
+): Finding {
+  const sdkPackage = item.kind === "import-reference" ? item.specifier : null;
   const detectionMethod =
-    detection.sdkPackage !== null && detection.sdkPackage !== ""
-      ? `via SDK import (${detection.sdkPackage})`
-      : `via endpoint URL`;
-
-  const description =
-    `Extension references telemetry service ${detection.serviceName} ${detectionMethod}. ` +
-    "Opt-out enforcement has not been verified.";
-
+    sdkPackage !== null ? `via SDK import (${sdkPackage})` : "via endpoint URL";
   return {
     id: "TELEMETRY_DETECTED",
-    title: `Telemetry detected: ${detection.serviceName}`,
-    description,
+    title: `Telemetry detected: ${service.name}`,
+    description:
+      `Extension references telemetry service ${service.name} ${detectionMethod}. ` +
+      "Nearby field names are hints. This reference does not establish that a request runs, " +
+      "which data it sends, or whether opt-out is enforced.",
     severity: "high",
     category: "telemetry",
     capabilities: ["network"],
-    location:
-      detection.line !== undefined
-        ? { file: detection.file, line: detection.line }
-        : { file: detection.file },
+    location: { file: item.location.file, line: item.location.line, column: item.location.column },
     metadata: {
-      endpoint: detection.endpoint,
-      isKnownService: detection.isKnownService,
-      serviceName: detection.serviceName,
-      sdkPackage: detection.sdkPackage,
-      serviceCategory: detection.serviceCategory,
-      dataCollected: detection.dataCollected,
-      optOut: { enforcement: "unverified", references: detection.optOutReferences },
+      endpoint: item.kind === "url-reference" ? item.url : null,
+      isKnownService: service.known,
+      serviceName: service.name,
+      sdkPackage,
+      serviceCategory: service.category,
+      dataCollected,
+      optOut: { enforcement: "unverified", references: optOutReferences },
     },
   };
 }
 
-/**
- * Main telemetry check function.
- */
-export function checkTelemetry(contents: VsixContents, zooData: ZooData): Finding[] {
+export function checkTelemetry(
+  { files, optOutReferences }: TelemetryEvidence,
+  observations: readonly Observation[],
+  telemetryServices: Map<string, TelemetryServiceInfo>,
+): Finding[] {
+  const references = observations.filter(
+    (item) =>
+      item.kind === "import-reference" ||
+      item.kind === "url-reference" ||
+      item.kind === "telemetry-field",
+  );
+  const byFile = Map.groupBy(references, (item) => item.location.file);
+  const seenReferences = new Set<string>();
+  const settings = optOutReferences.toSorted();
   const findings: Finding[] = [];
-
-  // Pre-load all file contents for cross-file opt-out detection
-  const allFileContents = new Map<string, string>();
-  for (const [filename, buffer] of contents.files) {
-    if (!isScannable(filename, JS_EXTENSIONS)) continue;
-
-    allFileContents.set(filename, getStringContent(contents, filename, buffer));
-  }
-
-  // Track services seen across all files to avoid duplicate findings
-  const context = {
-    telemetryServices: zooData.telemetryServices,
-    optOutReferences: collectOptOutReferences(contents.manifest, allFileContents),
-    seenServices: new Set<string>(),
-  };
-
-  for (const [filename, content] of allFileContents) {
-    const detections = analyzeFile(filename, content, context);
-
-    for (const detection of detections) {
-      findings.push(detectionToFinding(detection));
+  // Choose a stable first source site for identical references, independent of archive order.
+  for (const file of files.toSorted()) {
+    const items = byFile.get(file);
+    if (!items) continue;
+    const fields = items.filter((item) => item.kind === "telemetry-field");
+    for (const item of items) {
+      if (item.kind === "telemetry-field") continue;
+      const service =
+        item.kind === "url-reference"
+          ? endpointService(item.url, telemetryServices)
+          : sdkService(item.specifier);
+      if (!service || seenReferences.has(service.key)) continue;
+      seenReferences.add(service.key);
+      const dataCollected = nearbyFields(fields, item.location.start);
+      findings.push(telemetryFinding(item, service, dataCollected, settings));
     }
   }
-
   return findings;
 }

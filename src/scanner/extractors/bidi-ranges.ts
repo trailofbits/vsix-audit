@@ -1,7 +1,7 @@
 import { RegExpParser, visitRegExpAST } from "@eslint-community/regexpp";
-import { parseSync, Visitor } from "oxc-parser";
-import { createHash } from "node:crypto";
-import type { Program } from "oxc-parser";
+import { parseSync } from "oxc-parser";
+import { createTraversal } from "#internal/scanner/ast-visitor.js";
+import { computeSha256 } from "#internal/scanner/utils.js";
 
 function patternRangeOffsets(pattern: string, flags: string): Set<number> {
   const offsets = new Set<number>();
@@ -29,18 +29,14 @@ function patternRangeOffsets(pattern: string, flags: string): Set<number> {
   }
 }
 
-function parsedRangeOffsets(program: Program): Set<number> {
-  const offsets = new Set<number>();
-  new Visitor({
-    Literal(node): void {
-      if (!("regex" in node)) return;
-      for (const index of patternRangeOffsets(node.regex.pattern, node.regex.flags)) {
-        offsets.add(node.start + 1 + index);
-      }
-    },
-  }).visit(program);
-  return offsets;
-}
+const visitRanges = createTraversal<Set<number>>((current) => ({
+  Literal(node): void {
+    if (!("regex" in node)) return;
+    for (const index of patternRangeOffsets(node.regex.pattern, node.regex.flags)) {
+      current().add(node.start + 1 + index);
+    }
+  },
+}));
 
 function sourceLanguage(filename: string): "js" | "jsx" | "ts" | "tsx" {
   const extension = filename.slice(filename.lastIndexOf(".") + 1).toLowerCase();
@@ -64,17 +60,17 @@ function warnRangeFailure(filename: string, error: unknown): void {
  * Only U+202A can be exempted. Other strings and invalid source retain all alerts.
  * Unexpected parser or traversal failures emit a diagnostic and retain all alerts.
  */
-export function findLtrRangeOffsets(source: Buffer, filename: string): Set<number> {
+export function findLtrRangeOffsets(
+  source: Buffer,
+  filename: string,
+  content = source.toString("utf8"),
+): Set<number> {
   const offsets = new Set<number>();
-  if (!source.includes("\u202a") || !/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(filename)) return offsets;
-  const content = source.toString("utf8");
+  if (!content.includes("\u202a") || !/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(filename)) return offsets;
   // Markdown All in One 3.6.3, dist/node/main.js. See fixtures/README.md for provenance.
   const katexOffset = 383_378;
   const katexSourceHash = "9e351182a9d98bf1b3ba0b4bf5a08658e15147d4bd55596e8bf30b549145151b";
-  if (
-    createHash("sha256").update(source).digest("hex") === katexSourceHash &&
-    content.charCodeAt(katexOffset) === 0x202a
-  ) {
+  if (content.charCodeAt(katexOffset) === 0x202a && computeSha256(source) === katexSourceHash) {
     return new Set([katexOffset]);
   }
   try {
@@ -84,7 +80,9 @@ export function findLtrRangeOffsets(source: Buffer, filename: string): Set<numbe
       showSemanticErrors: true,
     });
     if (parsed.errors.length !== 0) return offsets;
-    return parsedRangeOffsets(parsed.program);
+    const ranges = new Set<number>();
+    visitRanges(parsed.program, ranges);
+    return ranges;
   } catch (error) {
     warnRangeFailure(filename, error);
     return new Set<number>();

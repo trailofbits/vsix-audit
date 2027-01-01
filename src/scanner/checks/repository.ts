@@ -1,13 +1,13 @@
 import {
-  collectRepositoryLinks,
-  parseGitHubRepository,
+  parseCanonicalGitHubUrl,
+  type GitHubRepository,
 } from "#internal/scanner/repository-links.js";
-import type { GitHubRepository, RepositoryLink } from "#internal/scanner/repository-links.js";
+import type { RepositoryEvidence } from "#internal/scanner/extractors/repository.js";
 import { createGitHubLookup } from "#internal/scanner/repository-github.js";
 import type { GitHubLookup, GitHubResult } from "#internal/scanner/repository-github.js";
-import type { CheckResult, Finding, VsixContents } from "#internal/scanner/types.js";
+import type { CheckResult, Finding, RepositoryObservation } from "#internal/scanner/types.js";
 
-export type RepositoryCheck = (contents: VsixContents) => Promise<CheckResult>;
+export type RepositoryCheck = (evidence: RepositoryEvidence) => Promise<CheckResult>;
 
 const TITLES = {
   REPOSITORY_LINK_MISSING: "No source repository is declared",
@@ -19,7 +19,7 @@ const TITLES = {
 function repositoryFinding(
   id: keyof typeof TITLES,
   description: string,
-  link?: RepositoryLink,
+  link?: RepositoryObservation,
   repository?: GitHubRepository,
 ): Finding {
   return {
@@ -28,9 +28,9 @@ function repositoryFinding(
     description,
     severity: "low",
     category: "metadata",
-    location: { file: link?.file ?? "package.json" },
+    location: { file: link?.location.file ?? "package.json" },
     metadata: {
-      ...(link === undefined ? {} : { field: link.field }),
+      ...(link === undefined ? {} : { field: link.location.field }),
       ...(repository === undefined ? {} : { repo: repository.url }),
     },
   };
@@ -78,7 +78,7 @@ function ownerWarning(owner: GitHubResult): string | null {
 
 async function unavailableRepository(
   lookup: GitHubLookup,
-  link: RepositoryLink,
+  link: RepositoryObservation,
   repository: GitHubRepository,
 ): Promise<CheckResult> {
   const owner = await lookup(`/users/${repository.owner}`);
@@ -97,7 +97,7 @@ async function unavailableRepository(
 
 async function checkLink(
   lookup: GitHubLookup,
-  link: RepositoryLink,
+  link: RepositoryObservation,
   repository: GitHubRepository,
 ): Promise<CheckResult> {
   const response = await lookup(`/repos/${repository.owner}/${repository.name}/commits?per_page=1`);
@@ -126,10 +126,10 @@ async function checkLink(
 /** Create an opt-in check that shares GitHub requests for the lifetime of a scan or batch. */
 export function createRepositoryCheck(): RepositoryCheck {
   const lookup = createGitHubLookup();
-  return async (contents): Promise<CheckResult> => {
-    const { links, warnings } = collectRepositoryLinks(contents);
+  return async ({ observations, warnings: extractionWarnings }): Promise<CheckResult> => {
+    const warnings = [...extractionWarnings];
     const findings: Finding[] = [];
-    if (links.length === 0 && warnings.length === 0) {
+    if (observations.length === 0 && warnings.length === 0) {
       findings.push(
         repositoryFinding(
           "REPOSITORY_LINK_MISSING",
@@ -139,11 +139,11 @@ export function createRepositoryCheck(): RepositoryCheck {
       );
     }
     const seen = new Set<string>();
-    for (const link of links) {
-      const repository = parseGitHubRepository(link.value);
+    for (const link of observations) {
+      const repository = parseCanonicalGitHubUrl(link.value);
       if (repository === null) {
         warnings.push(
-          `Cannot verify ${link.file} ${link.field}; check the GitHub link or inspect manually.`,
+          `Invalid saved repository link in ${link.location.file}. Extract features again.`,
         );
         continue;
       }

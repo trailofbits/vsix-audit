@@ -1,6 +1,6 @@
 import { makeContents } from "#internal/test-support/fixtures.js";
 import { describe, expect, it } from "vitest";
-import { checkAST } from "#internal/scanner/checks/ast.js";
+import { checkAST } from "#internal/test-support/ast.js";
 
 describe("dynamic arguments", () => {
   it.each([

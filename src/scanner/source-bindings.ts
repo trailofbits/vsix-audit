@@ -1,4 +1,5 @@
-import { Visitor } from "oxc-parser";
+import { createTraversal } from "#internal/scanner/ast-visitor.js";
+import { processExternal, webpackTable } from "#internal/scanner/webpack.js";
 import type {
   BindingPattern,
   Function as FunctionNode,
@@ -7,7 +8,6 @@ import type {
   Program,
   ParamPattern,
   VariableDeclaration,
-  VisitorObject,
 } from "oxc-parser";
 
 interface Binding {
@@ -15,6 +15,7 @@ interface Binding {
   source: string | Node | null;
   suffix: string;
   reassigned: boolean;
+  processIds?: ReadonlySet<number>;
 }
 
 interface Scope {
@@ -49,24 +50,38 @@ export class SourceBindings {
   private readonly root: Scope = { parent: null, functionScope: true, bindings: new Map() };
   private current = this.root;
   private readonly overwritten = new Set<string>();
+  private readonly loaders: Array<{ name: string; site: Node; loader: Binding }> = [];
 
   constructor(program: Program) {
     const writes: Array<{ node: Node; scope: Scope }> = [];
-    const visitor = new Visitor({ ...this.scopeVisitor(), ...this.bindingVisitor(writes) });
     try {
-      visitor.visit(program);
+      SourceBindings.visit(program, { bindings: this, writes });
     } catch (error) {
       this.failure = error instanceof Error ? error : new Error(String(error));
     }
     for (const { node, scope } of writes) this.invalidate(node, scope);
+    for (const { name, site, loader } of this.loaders) {
+      const scope = this.scopes.get(site);
+      if (!scope) continue;
+      const binding = this.lookup(name, scope);
+      if (binding && !binding.reassigned && !loader.reassigned) this.linkFactories(binding, loader);
+    }
   }
 
-  private scopeVisitor(): VisitorObject {
+  private static readonly visit = createTraversal<{
+    bindings: SourceBindings;
+    writes: Array<{ node: Node; scope: Scope }>;
+  }>((active) => {
     const enter = (): void => {
-      this.push(false);
+      active().bindings.push(false);
     };
     const leave = (): void => {
-      this.current = this.current.parent ?? this.root;
+      const { bindings } = active();
+      bindings.current = bindings.current.parent ?? bindings.root;
+    };
+    const remember = (node: Node): void => {
+      const { bindings } = active();
+      bindings.scopes.set(node, bindings.current);
     };
     return {
       BlockStatement: enter,
@@ -81,41 +96,38 @@ export class SourceBindings {
       "SwitchStatement:exit": leave,
       CatchClause: (node): void => {
         enter();
-        if (node.param !== null) this.declarePattern(node.param, null, this.current);
+        const { bindings } = active();
+        if (node.param !== null) bindings.declarePattern(node.param, null, bindings.current);
       },
       "CatchClause:exit": leave,
       FunctionDeclaration: (node): void => {
-        if (node.id !== null) this.declare(node.id.name, null, this.current);
-        this.enterFunction(node);
+        const { bindings } = active();
+        if (node.id !== null) bindings.declare(node.id.name, null, bindings.current);
+        bindings.enterFunction(node);
       },
       "FunctionDeclaration:exit": leave,
       FunctionExpression: (node): void => {
-        this.enterFunction(node);
+        active().bindings.enterFunction(node);
       },
       "FunctionExpression:exit": leave,
       ArrowFunctionExpression: (node): void => {
-        this.enterFunction(node);
+        active().bindings.enterFunction(node);
       },
       "ArrowFunctionExpression:exit": leave,
       ClassDeclaration: (node): void => {
-        if (node.id !== null) this.declare(node.id.name, null, this.current);
+        const { bindings } = active();
+        if (node.id !== null) bindings.declare(node.id.name, null, bindings.current);
         enter();
       },
       "ClassDeclaration:exit": leave,
       ClassExpression: (node): void => {
         enter();
-        if (node.id !== null) this.declare(node.id.name, null, this.current);
+        const { bindings } = active();
+        if (node.id !== null) bindings.declare(node.id.name, null, bindings.current);
       },
       "ClassExpression:exit": leave,
-    };
-  }
-
-  private bindingVisitor(writes: Array<{ node: Node; scope: Scope }>): VisitorObject {
-    const remember = (node: Node): void => {
-      this.scopes.set(node, this.current);
-    };
-    return {
       ImportDeclaration: (node): void => {
+        const { bindings } = active();
         for (const specifier of node.specifiers) {
           const suffix =
             specifier.type === "ImportSpecifier"
@@ -125,11 +137,11 @@ export class SourceBindings {
             node.importKind === "type" ||
             (specifier.type === "ImportSpecifier" && specifier.importKind === "type");
           const source = typeOnly ? null : node.source.value.replace(/^node:/, "");
-          this.declare(specifier.local.name, source, this.current, suffix);
+          bindings.declare(specifier.local.name, source, bindings.current, suffix);
         }
       },
       VariableDeclaration: (node): void => {
-        this.declareVariables(node);
+        active().bindings.declareVariables(node);
       },
       CallExpression: (node): void => {
         remember(node.callee);
@@ -140,22 +152,63 @@ export class SourceBindings {
       MemberExpression: remember,
       ImportExpression: remember,
       AssignmentExpression: (node): void => {
-        writes.push({ node: node.left, scope: this.current });
+        const { bindings, writes } = active();
+        writes.push({ node: node.left, scope: bindings.current });
       },
       UpdateExpression: (node): void => {
-        writes.push({ node: node.argument, scope: this.current });
+        const { bindings, writes } = active();
+        writes.push({ node: node.argument, scope: bindings.current });
       },
     };
-  }
+  });
 
   private push(functionScope: boolean): void {
     this.current = { parent: this.current, functionScope, bindings: new Map() };
   }
 
   private enterFunction(node: FunctionNode | ArrowFunctionExpression): void {
+    const outer = this.current;
     this.push(true);
-    if (node.id !== null) this.declare(node.id.name, null, this.current);
+    if (node.id !== null) {
+      this.declare(node.id.name, null, this.current);
+      const table = webpackTable(node);
+      const loader = (node.type === "FunctionDeclaration" ? outer : this.current).bindings.get(
+        node.id.name,
+      );
+      if (table && loader) this.loaders.push({ ...table, loader });
+    }
     for (const param of node.params) this.declareParameter(param);
+    if (node.params.length === 3) this.scopes.set(node, this.current);
+  }
+
+  /** Link numeric IDs only to the actual loader and the factory parameters it supplies. */
+  private linkFactories(table: Binding, loader: Binding): void {
+    const { source } = table;
+    if (source === null || typeof source === "string" || source.type !== "ObjectExpression") return;
+    const ids = new Set<number>();
+    const parameters: Binding[] = [];
+    for (const entry of source.properties) {
+      if (
+        entry.type !== "Property" ||
+        entry.computed ||
+        entry.key.type !== "Literal" ||
+        typeof entry.key.value !== "number"
+      )
+        return;
+      const factory = entry.value;
+      const callee = processExternal(factory);
+      if (callee && this.resolve(callee) === "global.require") ids.add(entry.key.value);
+      else ids.delete(entry.key.value);
+      if (factory.type !== "FunctionExpression" && factory.type !== "ArrowFunctionExpression")
+        continue;
+      const param = factory.params[2];
+      if (param?.type !== "Identifier") continue;
+      const binding = this.scopes.get(factory)?.bindings.get(param.name);
+      if (binding) parameters.push(binding);
+    }
+    if (!ids.size) return;
+    loader.processIds = ids;
+    for (const parameter of parameters) parameter.processIds = ids;
   }
 
   private declareParameter(param: ParamPattern): void {
@@ -273,9 +326,20 @@ export class SourceBindings {
   private resolveAt(node: Node, scope: Scope, seen: Set<Binding>): string | null {
     if (node.type === "Identifier") return this.resolveIdentifier(node.name, scope, seen);
     if (node.type === "MemberExpression") return this.resolveMember(node, scope, seen);
-    if (node.type === "CallExpression") return this.resolveRequire(node, scope, seen);
-    if (node.type === "ChainExpression") return this.resolveAt(node.expression, scope, seen);
-    if (node.type === "TSAsExpression" || node.type === "TSNonNullExpression") {
+    if (node.type === "CallExpression") return this.resolveCall(node, scope, seen);
+    // Transpilers use (0, mod.method)(...) to call without a receiver.
+    if (node.type === "SequenceExpression" && node.expressions.length === 2) {
+      const [prefix, target] = node.expressions;
+      if (prefix?.type === "Literal" && prefix.value === 0 && target) {
+        return this.resolveAt(target, scope, seen);
+      }
+    }
+    if (
+      node.type === "ParenthesizedExpression" ||
+      node.type === "ChainExpression" ||
+      node.type === "TSAsExpression" ||
+      node.type === "TSNonNullExpression"
+    ) {
       return this.resolveAt(node.expression, scope, seen);
     }
     return null;
@@ -292,13 +356,30 @@ export class SourceBindings {
     return base === null ? null : `${base}.${property}`;
   }
 
-  private resolveRequire(
+  private resolveCall(
     node: Extract<Node, { type: "CallExpression" }>,
     scope: Scope,
     seen: Set<Binding>,
   ): string | null {
-    if (this.resolveAt(node.callee, scope, seen) !== "global.require") return null;
     const source = node.arguments[0];
+    if (
+      node.callee.type === "Identifier" &&
+      node.arguments.length === 1 &&
+      source?.type === "Literal" &&
+      typeof source.value === "number"
+    ) {
+      const loader = this.lookup(node.callee.name, scope);
+      if (loader?.processIds?.has(source.value) === true && !loader.reassigned)
+        return "child_process";
+    }
+    const callee = this.resolveAt(node.callee, scope, seen);
+    // The returned function is a launch site only when it is itself called.
+    if (callee === "util.promisify" && source && node.arguments.length === 1) {
+      if (this.overwritten.has("util.promisify")) return null;
+      const api = this.resolveAt(source, scope, seen);
+      return api === "child_process.exec" || api === "child_process.execFile" ? api : null;
+    }
+    if (callee !== "global.require") return null;
     return source?.type === "Literal" && typeof source.value === "string"
       ? source.value.replace(/^node:/, "")
       : null;

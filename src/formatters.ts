@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import pc from "picocolors";
 import { reportJson, terminalText } from "#internal/terminal.js";
+import { sliceSnippet } from "#internal/scanner/utils.js";
 import type {
   BatchScanResult,
   CoverageMetadata,
@@ -52,6 +53,7 @@ interface SarifRun {
     coverage?: CoverageMetadata;
     discovery?: InstalledScanScope;
     observations?: Observation[];
+    manifest?: ScanResult["manifest"];
   };
   invocations?: Array<{
     executionSuccessful: boolean;
@@ -155,7 +157,11 @@ export function toSarif(result: ScanResult, toolVersion: string): SarifReport {
   }
 
   const run = createSarifRun(toolVersion, rules);
-  run.properties = { observations: result.observations, coverage: result.metadata.coverage };
+  run.properties = {
+    manifest: result.manifest,
+    observations: result.observations,
+    coverage: result.metadata.coverage,
+  };
   const { sourcePath, registry } = result.metadata;
   if (sourcePath !== undefined || registry !== undefined) {
     run.properties = {
@@ -287,18 +293,16 @@ function printTimings(timings: ModuleTimings): void {
 
 function printCheckInventory(inventory: ScanResult["inventory"]): void {
   if (inventory.length === 0) return;
-  console.log(pc.cyan("Checks performed:"));
+  console.log(pc.cyan("Module status:"));
   for (const check of inventory) {
-    if (check.enabled) {
-      console.log(
-        `  ${pc.green("✓")} ${pc.bold(terminalText(check.name).padEnd(14))}` +
-          terminalText(check.description),
-      );
+    const name = terminalText(check.name).padEnd(14);
+    if (check.status === "completed") {
+      console.log(`  ${pc.green("✓")} ${pc.bold(name)}${terminalText(check.description)}`);
+    } else if (check.status === "incomplete") {
+      const reason = check.skipReason === undefined ? "" : ` (${terminalText(check.skipReason)})`;
+      console.log(`  ${pc.yellow("⚠")} ${pc.bold(name)}${pc.dim(`Incomplete${reason}`)}`);
     } else {
-      console.log(
-        `  ${pc.yellow("⚠")} ${pc.bold(terminalText(check.name).padEnd(14))}` +
-          pc.dim(`Skipped (${terminalText(check.skipReason)})`),
-      );
+      console.log(pc.dim(`  – ${name}Skipped`));
     }
   }
   console.log();
@@ -385,13 +389,52 @@ export function printTextReport(result: ScanResult): void {
   for (const finding of result.findings) printFinding(finding);
 }
 
+function observationText(item: Observation): string {
+  const { location } = item;
+  const file = location.file + locationSuffix(location);
+  if ("api" in item) return `${item.api} ${file}`;
+  switch (item.kind) {
+    case "limit-exceeded":
+      return `${file} retained the first ${item.limit} ${item.observationKind} observations`;
+    case "file-hash":
+      return `${item.sha256} ${file}`;
+    case "domain-candidate":
+    case "ip-candidate":
+      return `${item.value} ${file}${item.count > 1 ? " (" + item.count + " occurrences)" : ""}`;
+    case "github-account":
+      return `${item.value} ${file}`;
+    case "wallet-candidate":
+      return `${item.currency} ${item.value} ${file}`;
+    case "import-reference":
+      return item.syntax + " " + item.specifier + " " + file;
+    case "theme-contributions":
+      return `themes=${item.themes} iconThemes=${item.iconThemes} ${file}#${item.location.pointer}`;
+    case "node-entry-point":
+    case "web-entry-point":
+      return `${item.path} ${file}#${item.location.pointer}`;
+    case "dependency-version":
+      return `${item.name}@${item.version} ${file}#${item.location.pointer}`;
+    case "repository-link":
+      return `${item.value} ${file} ${item.location.field}`;
+    case "entropy":
+      return `${item.regions} regions, peak ${item.peak.toFixed(2)} bits/char ${file}`;
+    case "unicode":
+      return `${item.pattern} (${item.count}) ${file}`;
+    case "url-reference":
+      return `${sliceSnippet(item.url, 0, 200)} ${file}`;
+    case "telemetry-field":
+      return `${item.matched} ${file}${item.offsets.length > 1 ? " (" + item.offsets.length + " occurrences)" : ""}`;
+    case "execution-reference":
+      return `${item.pattern} ${file} ${sliceSnippet(item.matched, 0, 200)}`;
+  }
+}
+
 function printObservations(observations: Observation[]): void {
   if (observations.length === 0) return;
   console.log(pc.cyan(`Source observations (${observations.length}):`));
   for (const item of observations.slice(0, 20)) {
-    const location = `${item.location.file}:${item.location.line}:${item.location.column}`;
-    console.log(`  ${terminalText(item.kind)} ${terminalText(item.api)} ${terminalText(location)}`);
-    console.log(`    ${terminalText(item.snippet)}`);
+    console.log(`  ${terminalText(item.kind)} ${terminalText(observationText(item))}`);
+    if ("snippet" in item) console.log(`    ${terminalText(item.snippet)}`);
   }
   if (observations.length > 20) {
     console.log(

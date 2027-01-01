@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { extractCapabilities, type Capabilities } from "#internal/scanner/capabilities.js";
-import { checkAST } from "#internal/scanner/checks/ast.js";
+import { checkAST } from "#internal/test-support/ast.js";
+import { extractIocs } from "#internal/scanner/extractors/ioc.js";
 import { checkWallets } from "#internal/scanner/checks/ioc.js";
 import { makeContents } from "#internal/test-support/fixtures.js";
 
@@ -8,7 +9,7 @@ function capabilities(source: string): Capabilities {
   const result = checkAST(makeContents({ "main.js": source }));
   return extractCapabilities({
     findings: result.findings,
-    observations: result.observations ?? [],
+    observations: result.observations,
   });
 }
 
@@ -36,12 +37,13 @@ describe("capability evidence", () => {
     "keeps public wallet references separate from credential access: %s",
     (known) => {
       const wallet = "0x1234567890abcdef1234567890abcdef12345678";
+      const observations = extractIocs(makeContents({ "main.js": `const address = "${wallet}";` }));
       const findings = checkWallets(
-        makeContents({ "main.js": `const address = "${wallet}";` }),
+        { extension: { id: "test.test-extension" }, observations },
         new Set(known ? [wallet] : []),
       );
       expect(findings).toHaveLength(1);
-      expect(extractCapabilities({ findings, observations: [] }).credentials).toEqual({
+      expect(extractCapabilities({ findings, observations }).credentials).toEqual({
         detected: false,
         summary: [],
         evidence: [],

@@ -2,8 +2,9 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { checkYara } from "#internal/scanner/checks/yara.js";
+import { scanYara } from "#internal/scanner/checks/yara.js";
 import { runYara } from "#internal/scanner/checks/yara-process.js";
+import { prepareFindings } from "#internal/scanner/findings.js";
 
 const failures = vi.hoisted(() => ({ write: false, cleanup: false, leftovers: [] as string[] }));
 vi.mock("node:fs/promises", async (original) => {
@@ -88,9 +89,9 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function run(fixture: ProcessFixture = {}): ReturnType<typeof checkYara> {
+async function run(fixture: ProcessFixture = {}): ReturnType<typeof scanYara> {
   await writeFile(join(root, "process.json"), JSON.stringify(fixture));
-  return checkYara(contents, rules);
+  return scanYara(contents, rules);
 }
 
 describe("YARA-X process boundary", () => {
@@ -258,12 +259,23 @@ describe("YARA-X process boundary", () => {
     expect(result.warnings.join(" ")).toContain("Cleanup denied");
   });
 
-  it("reports skipped unsafe paths", async () => {
-    await writeFile(join(root, "process.json"), "{}");
-    const result = await checkYara(
-      { ...contents, files: new Map([["../outside.js", Buffer.from("sentinel")]]) },
+  it("keeps a separate finding for every skipped file", async () => {
+    await writeFile(join(root, "process.json"), JSON.stringify({ stdout: "" }));
+    const result = await scanYara(
+      {
+        ...contents,
+        files: new Map([
+          ["../outside.js", Buffer.from("sentinel")],
+          ["os.node", Buffer.from("fixture")],
+          ["darwin.node", Buffer.from("fixture")],
+        ]),
+      },
       rules,
     );
-    expect(result.findings).toContainEqual(expect.objectContaining({ id: "YARA_SKIPPED_FILE" }));
+    expect(prepareFindings(result.findings, "low")).toMatchObject([
+      { id: "YARA_SKIPPED_BINARY", location: { file: "os.node" } },
+      { id: "YARA_SKIPPED_BINARY", location: { file: "darwin.node" } },
+      { id: "YARA_SKIPPED_FILE", location: { file: "../outside.js" } },
+    ]);
   });
 });

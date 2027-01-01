@@ -1,6 +1,6 @@
 import { makeContents } from "#internal/test-support/fixtures.js";
 import { describe, expect, it } from "vitest";
-import { checkObfuscation } from "#internal/scanner/checks/obfuscation.js";
+import { checkObfuscation } from "#internal/test-support/obfuscation.js";
 
 describe("source-independent Unicode detection", () => {
   it.each(["1\ufe0f", "#\ufe0e", "*\ufe0f", "🇦\ufe0f", "🏻\ufe0f"])(

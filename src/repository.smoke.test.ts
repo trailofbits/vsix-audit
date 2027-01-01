@@ -76,8 +76,14 @@ describe("repository CLI results", () => {
     expect(result.output).toMatchObject({
       findings: [],
       metadata: { coverage: { degraded: false } },
-      inventory: [{ name: "Repository", enabled: true }],
     });
+    expect(result.output).toHaveProperty(
+      "inventory",
+      expect.arrayContaining([
+        expect.objectContaining({ name: "Repository", status: "completed" }),
+        expect.objectContaining({ name: "AST", status: "skipped" }),
+      ]),
+    );
   });
 
   it("renders empty repositories as low-severity SARIF findings", async () => {
@@ -97,5 +103,11 @@ describe("repository CLI results", () => {
       findings: [],
       metadata: { coverage: { degraded: true, incompleteModules: ["repository"] } },
     });
+    expect(result.output).toHaveProperty(
+      "inventory",
+      expect.arrayContaining([
+        expect.objectContaining({ name: "Repository", status: "incomplete" }),
+      ]),
+    );
   });
 });
